@@ -30,7 +30,7 @@ button{font:inherit;font-weight:600;border:0;border-radius:8px;cursor:pointer}.p
 .bl.t3{background:#2f2a1a;border-color:#4a3f1f}.bl.t1{background:#26303a;border-color:#334}.bl.t2{background:#232325;color:#999;border-color:#2c2c2e}.bl.akt{border-color:#777}.bl.sel{background:#ffc400;color:#000;border-color:#ffc400}
 #ph{position:absolute;top:-4px;bottom:0;width:2px;background:#fff;pointer-events:none}.osl{display:flex;gap:16px;color:#666;font-size:11px;margin-top:2px}
 </style>
-<div class="top"><b>__TITUL__</b><span class="sub">__DELKA__ s · klikni na text ve videu nebo na časové ose</span><span class="sp"></span><button class="p" id="zpet" type="button" title="Zpět (Cmd+Z)">↶ Zpět</button><button class="p" id="znovu" type="button" title="Znovu (Cmd+Shift+Z)">↷</button><button class="p" id="pridej" type="button">+ Přidat text</button><button class="p" id="bo" type="button">Orbit fotek</button><span id="s"></span><button class="ul" onclick="ulozit()">Uložit a renderovat</button></div>
+<div class="top"><b>__TITUL__</b><span class="sub">__DELKA__ s · klikni na text ve videu nebo na časové ose</span><span class="sp"></span><button class="p" id="zpet" type="button" title="Zpět (Ctrl+Z)">↶ Zpět</button><button class="p" id="znovu" type="button" title="Znovu (Ctrl+Shift+Z nebo Ctrl+Y)">↷</button><button class="p" id="pridej" type="button">+ Přidat text</button><button class="p" id="bo" type="button">Orbit fotek</button><span id="s"></span><button class="ul" onclick="ulozit()">Uložit a renderovat</button></div>
 <div class="app"><div class="pl"><div class="scr"><canvas id="cv" width="540" height="960"></canvas><img id="ex" title="klikni = zpět na živý náhled"><div class="lbl">přesný snímek z enginu · klikni pro návrat</div><div id="pr">připravuji přehrávač…</div></div></div>
 <div class="panel"><div id="nic" class="nic">Klikni na text ve videu<br>nebo na časové ose dole.<br><br>Text ve videu jde i chytit a posunout.</div>__KARTY__
 <div class="k" id="ptit"><div class="hd"><b>Titulky</b><span>běžná řeč · nastavení platí pro všechny</span></div>__TITSET__<div class="lab">Texty titulků</div>__TIT__</div>
@@ -183,7 +183,7 @@ function hit(c,e,x0,y0,x1,y1){const T=c.getTransform(),p=[[x0,y0],[x1,y1]].map((
 let MASKF=-1;
 function kresli(){if(!ORIG||!CAM)return;const t=vid.readyState>=2?vid.currentTime:+$('#tl').value,f=Math.round(t*FPS),C=cam(t),els=view();HIT=[];
  ctx.setTransform(1,0,0,1,0,0);if(vid.readyState>=2)ctx.drawImage(vid,0,0,CW,CH,0,0,CW,CH);else{ctx.fillStyle='#333';ctx.fillRect(0,0,CW,CH)}
- const act=n=>els.filter(e=>e.typ!='orbit'&&(e.vrstva||'vpredu')==n&&e.od<=t&&t<e.do&&!blik(e,f));
+ const act=n=>els.filter(e=>!['orbit','odznak','plocha','blesk','samolepka','statkarta','sklo','jmenovka','neon','emoji','zavorky','foto','castice'].includes(e.typ)&&(e.vrstva||'vpredu')==n&&e.od<=t&&t<e.do&&!blik(e,f));
  const bk=act('vzadu');if(bk.length){lbx.setTransform(1,0,0,1,0,0);lbx.clearRect(0,0,CW,CH);bk.forEach(e=>draw(lbx,e,t,C));
   if(vid.readyState>=2){mcx.drawImage(vid,0,CH,CW,CH,0,0,CW,CH);const im=mcx.getImageData(0,0,CW,CH),d=im.data;for(let i=0;i<d.length;i+=4){d[i+3]=d[i];d[i]=d[i+1]=d[i+2]=0}mcx.putImageData(im,0,0);
    lbx.setTransform(1,0,0,1,0,0);lbx.globalCompositeOperation='destination-out';lbx.drawImage(mc,0,0);lbx.globalCompositeOperation='source-over'}
@@ -329,7 +329,7 @@ async function obnov(i){clearTimeout(hT);if(i<0||i>=HIST.length)return;HI=i;cons
  if(S.orbit){$('#oz').checked=!!S.orbit.zapnout;$('#oo').value=S.orbit.od;$('#od').value=S.orbit.do}
  zmena();TICHO=false;tlac();if(SEL&&!$(`.panel>.k[data-id="${CSS.escape(SEL)}"]`)&&SEL!='orb')vyber(null,false)}
 $('#zpet').onclick=()=>obnov(HI-1);$('#znovu').onclick=()=>obnov(HI+1);$('#pridej').onclick=pridej;
-document.addEventListener('keydown',ev=>{if((ev.metaKey||ev.ctrlKey)&&ev.code=='KeyZ'&&!(document.activeElement.tagName=='INPUT'&&document.activeElement.type=='text')){ev.preventDefault();obnov(ev.shiftKey?HI+1:HI-1)}});
+document.addEventListener('keydown',ev=>{if((ev.metaKey||ev.ctrlKey)&&(ev.code=='KeyZ'||ev.code=='KeyY')&&!(document.activeElement.tagName=='INPUT'&&document.activeElement.type=='text')){ev.preventDefault();obnov(ev.shiftKey||ev.code=='KeyY'?HI+1:HI-1)}});
 function ulozit(){fetch('/ulozit',{method:'POST',body:JSON.stringify(stav())}).then(r=>{$('#s').textContent=r.ok?'Uloženo, renderuju. Okno můžeš zavřít.':'Chyba při ukládání'})}
 // ---------- start
 (async()=>{await Promise.all(CFG.fonty.map(n=>new FontFace(n,`url(/font/${n}.ttf)`).load().then(f=>document.fonts.add(f)).catch(()=>{})));

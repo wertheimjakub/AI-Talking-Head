@@ -9,7 +9,7 @@ import numpy as np,cv2,skia,soundfile as sf
 import uharfbuzz as hb
 from scipy.ndimage import gaussian_filter1d,maximum_filter1d
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import zvuk
-HERE=os.path.dirname(os.path.abspath(__file__)); RVM=os.path.expanduser('~/AI-video-tools/RobustVideoMatting')
+from cesty import HERE,RVM,RVM_VAHY,font_soubor,utf8,zarizeni; utf8()
 W,H,FPS=1080,1920,25; SS=10; SR=48000
 # svisle prechody (nahore -> dole); sklo = pruhledny barevny text, pod kterym je videt zaber (AARRGGBB)
 PAL={'bila':[0xFFFFFFFF]*3,'zluta':[0xFFFFA600,0xFFFFB200,0xFFFFEE00,0xFFFFC400,0xFFFF9E00],'ruzova':[0xFFFF9CF0,0xFFFB4FD6,0xFFD91FB4],
@@ -17,9 +17,11 @@ PAL={'bila':[0xFFFFFFFF]*3,'zluta':[0xFFFFA600,0xFFFFB200,0xFFFFEE00,0xFFFFC400,
 class _Pal(dict):
     def __missing__(k,n):  # vlastni barva '#RRGGBB' nebo pruhledna 'sklo#RRGGBB'
         h=n[-6:]; c=[int(h[i:i+2],16) for i in(0,2,4)]; m=lambda f,a=255:(a<<24)|sum(int(min(255,max(0,v+(f*(255-v) if f>0 else f*v))))<<s for v,s in zip(c,(16,8,0)))
+        if n.startswith('plna'): return [m(0)]*2  # plna barva bez prechodu (karty)
         return [m(0,0x64),m(.45,0xA0),m(0,0x54),m(.75,0xB8),m(-.25,0x64)] if n.startswith('sklo') else [m(0),m(.1),m(.38),m(.1),m(-.12)]
 PAL=_Pal(PAL)
 def run(c): subprocess.run(c,check=True)
+def obr(p): return skia.Image.MakeFromEncoded(skia.Data.MakeWithCopy(open(p,'rb').read()))  # i cesty s diakritikou
 def clamp(x): return max(0.,min(1.,x))
 def out5(x): return 1-(1-clamp(x))**5
 def in4(x): return clamp(x)**4
@@ -35,20 +37,57 @@ def frames(path,s,n,w,h,fmt,dt,vf=''):
             yield last; continue
         last=np.frombuffer(b,dt).reshape(h,w,3); yield last
     p.stdout.close(); p.wait()
-def matte(path,s,n,cache):
+def matte(path,s,n,cache,uloz=True):
     """maska osoby; log se jen pro detekci zkontrastni"""
     k=hashlib.md5(f'{os.path.abspath(path)}{s}{n}{os.path.getmtime(path)}v1'.encode()).hexdigest()[:12]; f=f'{cache}/maska_{k}.npz'
-    if os.path.exists(f): return np.load(f)['m']
+    if uloz and os.path.exists(f): return np.load(f)['m']
     import torch; sys.path.insert(0,RVM); from model import MattingNetwork
-    dev='mps' if torch.backends.mps.is_available() else 'cpu'
-    m=MattingNetwork('resnet50').eval().to(dev); m.load_state_dict(torch.load(RVM+'/rvm_resnet50.pth',map_location=dev))
+    dev=zarizeni(torch); print('maska postavy na',dev,flush=True)
+    m=MattingNetwork('resnet50').eval().to(dev); m.load_state_dict(torch.load(RVM_VAHY,map_location=dev))
     out=np.empty((n,H,W),np.uint8); rec=[None]*4; pre=min(12,int(s*FPS))
     with torch.no_grad():
         for i,fr in enumerate(frames(path,s-pre/FPS,n+pre,W,H,'rgb24',np.uint8,'normalize=smoothing=50:independence=0,eq=saturation=1.6,')):
             x=torch.from_numpy(fr.copy()).to(dev).float().div(255).permute(2,0,1)[None]
             _,a,*rec=m(x,*rec,0.35)
             if i>=pre: out[i-pre]=(a[0,0].clamp(0,1)*255).byte().cpu().numpy()
-    np.savez_compressed(f,m=out); return out
+            if i%50==0: print(f'  maska {i}/{n+pre}',flush=True)
+    if uloz: np.savez_compressed(f,m=out)
+    return out
+def maska(path,s,n,cache,need=None):
+    """maska pro usek; pocita se jednou pro cely pouzity rozsah souboru (need = (od, do) vsech kusu z nej), dalsi strihy ho jen vyrezou"""
+    import glob as _g
+    k=hashlib.md5(f'{os.path.abspath(path)}{os.path.getmtime(path)}'.encode()).hexdigest()[:10]; f0,f1=round(s*FPS),round(s*FPS)+n
+    for f in _g.glob(f'{cache}/maska_{k}_*.npz'):
+        a,b=map(int,f[:-4].split('_')[-2:])
+        if a<=f0 and f1<=b:
+            if f not in _mk: _mk[f]=np.load(f)['m']
+            return _mk[f][f0-a:f1-a]
+    a,b=(round(need[0]*FPS),round(need[1]*FPS)) if need else (f0,f1); a=min(a,f0); b=max(b,f1)
+    M=matte(path,a/FPS,b-a,cache,uloz=False); f=f'{cache}/maska_{k}_{a}_{b}.npz'; np.savez_compressed(f,m=M); _mk[f]=M
+    return M[f0-a:f1-a]
+_mk={}
+class _Castecna:
+    """bez plne masky: maska jen v usecich, kde ji prvek potrebuje (text za hlavou, samolepka, fokus); jinde None = postava nic neprekryva"""
+    def __init__(s,c,useky,cache): s.c,s.u,s.cache,s.m=c,useky,cache,{}
+    def __getitem__(s,j):
+        for a,b in s.u:
+            if a<=j<b:
+                if (a,b) not in s.m: print(f'  maska jen pro usek {a/FPS:.2f}-{b/FPS:.2f} s klipu',flush=True); s.m[(a,b)]=maska(s.c['soubor'],s.c['od']+a/FPS,b-a,s.cache)
+                return s.m[(a,b)][j-a]
+        return None
+def hlavy_oblicej(path,s,n,cache):
+    """rychla nahrada masky: hlava podle detekce obliceje (OpenCV), stejny vystup jako heads()"""
+    k=hashlib.md5(f'{os.path.abspath(path)}{s}{n}{os.path.getmtime(path)}obl1'.encode()).hexdigest()[:12]; f=f'{cache}/hlava_{k}.npy'
+    if os.path.exists(f): return np.load(f)
+    q=4; det=cv2.FaceDetectorYN.create(os.path.join(HERE,'modely','face_detection_yunet_2023mar.onnx'),'',(W//q,H//q),.6); t,x,u=[],[],[]  # YuNet (opencv_zoo, MIT)
+    for i,fr in enumerate(frames(path,s,n,W//q,H//q,'rgb24',np.uint8)):
+        if i%2: continue
+        _,o=det.detect(np.ascontiguousarray(fr[...,::-1]))
+        if o is not None and len(o):
+            a,b,w,h=[float(v)*q for v in max(o,key=lambda r:r[2]*r[3])[:4]]; hw=w*1.15; t.append(i); x.append(a+w/2); u.append((b+1.05*h-1.5*hw,hw))  # brada = temeno + 1,5 sirky hlavy (jako u masky)
+    if not t: print('!! obliceje nenalezeny',path); r=np.array([(W/2,400,145)]*n,float)
+    else: i=np.arange(n); u=np.array(u); r=np.stack([np.interp(i,t,x),np.interp(i,t,u[:,0]),np.interp(i,t,u[:,1])],1)
+    print(f'  hlava podle obliceje: {len(t)} detekci na {n} snimku',flush=True); np.save(f,r); return r
 def heads(m):
     """na snimek: stred hlavy x, temeno y, sirka hlavy"""
     r=[]
@@ -60,15 +99,21 @@ def heads(m):
 _tf={}
 def font(e):
     """Poppins primo ze souboru + HarfBuzz kvuli skutecnemu kerningu"""
-    if e.get('pismo')=='serif': k='DMSerifText-'+('Italic' if e.get('kurziva') else 'Regular')  # serif z Luxe packu (Shine, Write)
-    else: k='Poppins-'+({'black':'Black','extrabold':'ExtraBold','bold':'Bold','semibold':'SemiBold','medium':'Medium','regular':'Regular','light':'Light'}[e.get('vaha','bold')]+('Italic' if e.get('kurziva') else '')).replace('RegularItalic','Italic')
+    if e.get('pismo') in('script','anton'): k={'script':'GreatVibes-Regular','anton':'Anton-Regular'}[e['pismo']]  # psane (Great Vibes), uzke velke (Anton)
+    elif e.get('pismo')=='serif': k='DMSerifText-'+('Italic' if e.get('kurziva') else 'Regular')  # serif z Luxe packu (Shine, Write)
+    else:
+        r={'black':'Black','extrabold':'ExtraBold','bold':'Bold','semibold':'SemiBold','medium':'Medium','regular':'Regular','light':'Light'}[e.get('vaha','bold')]; rod='Inter' if e.get('pismo')=='inter' else 'Poppins'
+        k=f'{rod}-'+(r+('Italic' if e.get('kurziva') else '')).replace('RegularItalic','Italic')
+        if k not in _tf:
+            try: font_soubor(k)
+            except SystemExit: k=f'{rod}-{r}'  # rez bez kurzivy
     if k not in _tf:
-        p=os.path.expanduser(f'~/Library/Fonts/{k}.ttf'); _tf[k]=(skia.Typeface.MakeFromFile(p),hb.Font(hb.Face(hb.Blob.from_file_path(p))))
+        d=open(font_soubor(k),'rb').read(); _tf[k]=(skia.Typeface.MakeFromData(skia.Data.MakeWithCopy(d)),hb.Font(hb.Face(hb.Blob(d))))
     f=skia.Font(_tf[k][0],e['vel']); f.setSubpixel(True); f.setEdging(skia.Font.Edging.kAntiAlias); f.setHinting(skia.FontHinting.kNone); return f,_tf[k][1]
 def sazba(e):
     """pismena [(blob, x, stred)], sirka; vystredeno podle skutecne kresby, ne podle dosazeni fontu"""
     f,h=font(e); b=hb.Buffer(); b.add_str(e['text']); b.guess_segment_properties(); hb.shape(h,b,{'kern':True,'liga':False}); u=e['vel']/h.face.upem; tr=e.get('proklad',-.042 if e.get('vaha')=='regular' else -.045 if e.get('barva','').startswith('sklo') else -.03 if e.get('pismo')=='serif' else -.068)*e['vel']; x=0; q=[]
-    for i,p in zip(b.glyph_infos,b.glyph_positions): q.append((i.codepoint,x+p.x_offset*u,i.cluster)); x+=p.x_advance*u+(tr if e['text'][i.cluster]!=' ' else -tr+e['vel']*.02)  # mezera mezi slovy se nestahuje
+    for i,p in zip(b.glyph_infos,b.glyph_positions): q.append((i.codepoint,x+p.x_offset*u,i.cluster)); x+=p.x_advance*u+(tr if e['text'][i.cluster]!=' ' else (-tr if tr<0 else tr)+e['vel']*.02)  # mezera mezi slovy se nestahuje (u prostrkaneho pisma se nerusi)
     bd=f.getBounds([g for g,_,_ in q]); ink=[(x+r.left(),x+r.right()) for (_,x,_),r in zip(q,bd) if r.width()>0]; l=min(a for a,_ in ink); r=max(b for _,b in ink); out=[]
     for (g,x,cl),rc in zip(q,bd):
         if rc.width()<=0: continue
@@ -193,6 +238,261 @@ def luxe_blik(e,f):
     if e.get('dovnitr')=='flicker' and 0<=k<1 and not (k>.77 or h()<k*1.15): return True
     k=(e['do']-f/FPS)/e.get('out_s',.4)
     return e.get('ven')=='flicker' and 0<k<1 and not (k>.77 or h()<k*1.15)
+# ---------- motion grafika: celoobrazove karty, b-roll, odznak, blesk (popis v STYL.md)
+MG=('plocha','odznak','blesk','samolepka','statkarta','sklo','jmenovka','neon','emoji','zavorky','foto','castice')
+def _hex(h,a=255): h=h.lstrip('#'); return skia.ColorSetARGB(a,int(h[0:2],16),int(h[2:4],16),int(h[4:6],16))
+def _pod(e,x,i,R):
+    """text uvnitr karty nebo odznaku -> prvek pro draw()"""
+    d=dict(vel=120,y=0,x=0,vaha='bold',barva='bila',stin=.35,lesk=-99,pismo=e.get('pismo','inter'),dovnitr='zdola',draha=120,in_s=.4,ven='strih',od=e['od']+.08+.1*i,do=e['do'],kryti=1)
+    d.update(x)
+    if d['barva'].startswith('#'): d['barva']='plna'+d['barva']
+    d['_cnt']={}; d['_b']=sazba({**d,'text':d['sablona'].format(f"{d['pocitat'][1]:,}".replace(',',' '))} if 'pocitat' in d else d); return d
+_zrno=[]
+def mg_priprav(e,R):
+    e['_t']=[_pod(e,x,i,R) for i,x in enumerate(e.get('texty',[]))]
+    if e.get('symbol'): e['_sym']=_pod(e,{'dovnitr':'zoom','in_s':.6,'barva':'bila','stin':0,'kryti':.1,'vaha':'black',**e['symbol']},0,R)
+    if e.get('video'):
+        n=math.ceil((e['do']-max(e['od'],0))*FPS)+2; vf=f'scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},'
+        e['_v']=[np.ascontiguousarray(np.dstack([f,np.full(f.shape[:2],255,np.uint8)])) for f in frames(R(e['video']),e.get('video_od',0),n,W,H,'rgb24',np.uint8,vf)]; e['_vc']={}
+    if e['typ']=='foto': e['_img']=obr(R(e['obrazek']))
+    if e['typ']=='odznak': e['_t']=[_pod(e,{'text':e['text'],'vel':e.get('vel',170),'vaha':'black','dovnitr':'pop','in_s':.35,'od':e['od']+.05,'proklad':-.02,'stin':.2},0,R)]+([_pod(e,{'text':e['pod'],'vel':e.get('vel',170)*.3,'vaha':'bold','y':e.get('vel',170)*.42,'dovnitr':'zdola','draha':40,'in_s':.3,'od':e['od']+.18,'proklad':.18,'stin':.2},1,R)] if e.get('pod') else [])
+    if not _zrno:
+        g=np.random.default_rng(3)
+        for _ in range(4): z=(g.normal(128,40,(H//2,W//2))).clip(0,255).astype(np.uint8); _zrno.append(skia.Image.fromarray(np.ascontiguousarray(np.dstack([z,z,z,np.full_like(z,255)]))))
+def _prubeh(e,t):
+    i=e.get('in_s',.35); o=e.get('out_s',.3)
+    a=1. if e.get('vstup','strih')=='strih' or e['od']<0 else out5((t-e['od'])/i)
+    b=0. if e.get('vystup','strih')=='strih' else in4((t-(e['do']-o))/o)
+    return a,b
+def plocha(c,e,t):
+    """celoobrazova karta nebo b-roll s textem"""
+    a,b=_prubeh(e,t); v=e.get('vstup','strih'); u=e.get('vystup','strih'); sc=1; dx=dy=0; op=1
+    if v=='zoom': sc*=1.18-.18*a; op*=clamp(a*1.6)
+    if v=='zdola': dy+=(1-a)*H
+    if v=='zleva': dx-=(1-a)*W
+    if v=='zprava': dx+=(1-a)*W
+    if v=='prolnuti': op*=a
+    if u=='zoom': sc*=1+.25*b; op*=1-b
+    if u=='prolnuti': op*=1-b
+    if u=='nahoru': dy-=b*H
+    if op<=.003: return
+    c.save(); c.saveLayerAlpha(None,int(255*op)); c.translate(W/2+dx,H/2+dy); c.scale(sc,sc); c.translate(-W/2,-H/2)
+    B=skia.Rect(-80,-80,W+80,H+80); pz=e.get('pozadi')
+    if pz: c.drawRect(B,skia.Paint(Shader=skia.GradientShader.MakeLinear([(0,0),(0,H)],[_hex(x) for x in pz])) if isinstance(pz,list) else skia.Paint(Color=_hex(pz)))
+    if e.get('_v'):
+        j=min(len(e['_v'])-1,max(0,int((t-max(e['od'],0))*FPS))); im=e['_vc'].get(j)
+        if im is None: e['_vc'].clear(); im=e['_vc'][j]=skia.Image.fromarray(e['_v'][j])
+        k0,k1=e.get('ken',(1.,1.1)); z=k0+(k1-k0)*clamp((t-e['od'])/max(.1,e['do']-e['od'])); c.save(); c.translate(W/2,H/2); c.scale(z,z); c.translate(-W/2,-H/2)
+        p=skia.Paint(AntiAlias=True)
+        if e.get('cb'): k=[.3,.59,.11]; p.setColorFilter(skia.ColorFilters.Matrix(k+[0,0]+k+[0,0]+k+[0,0]+[0,0,0,1,0]))
+        if e.get('ztmavit'): c.drawImageRect(im,skia.Rect(0,0,W,H),skia.SamplingOptions(skia.FilterMode.kLinear),p); c.drawRect(B,skia.Paint(Color=skia.ColorSetARGB(int(255*e['ztmavit']),0,0,0)))
+        else: c.drawImageRect(im,skia.Rect(0,0,W,H),skia.SamplingOptions(skia.FilterMode.kLinear),p)
+        c.restore()
+    fx=lambda d,tt:(W/2+d.get('x',0),H/2+d.get('y',0),1.)
+    if e.get('_sym'): draw(c,e['_sym'],t,fx)
+    for d in e['_t']: draw(c,d,t,fx)
+    ef=e.get('efekty',{})
+    if ef.get('vinetace'): c.drawRect(B,skia.Paint(Shader=skia.GradientShader.MakeRadial((W/2,H/2),H*.75,[0x00000000,skia.ColorSetARGB(int(255*ef['vinetace']),0,0,0)],[.35,1])))
+    if ef.get('zrno'): c.drawImageRect(_zrno[int(t*FPS)%4],skia.Rect(0,0,W,H),skia.SamplingOptions(),skia.Paint(Alphaf=ef['zrno'],BlendMode=skia.BlendMode.kOverlay))
+    c.restore(); c.restore()
+def odznak(c,e,t,pos):
+    """odznak na hrudi: velky text a maly popisek v ramecku (jako „5 % RULE“)"""
+    X,Y,G=pos(e,t); a=clamp((t-e['od'])/.38); s=(1+2.2*(a-1)**3+1.2*(a-1)**2) if a<1 else 1; ven=in4((t-(e['do']-.22))/.22)
+    if a<=0 or ven>=1: return
+    d=e['_t']; w=max(x['_b'][1] for x in d)+e.get('vel',170)*.5; h=e.get('vel',170)*(1.25 if len(d)>1 else .95); r=skia.RRect.MakeRectXY(skia.Rect(-w/2,-h*.72,w/2,h*.28+(e.get('vel',170)*.25 if len(d)>1 else 0)),h*.12,h*.12)
+    c.save(); c.translate(X,Y); c.scale(G*s,G*s); c.saveLayerAlpha(None,int(255*clamp(a*2)*(1-ven)))
+    c.drawRRect(r.makeOffset(0,10),skia.Paint(Color=0x70000000,MaskFilter=skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle,22),AntiAlias=True))
+    c.drawRRect(r,skia.Paint(Color=_hex(e.get('vypln','#0d1420'),int(255*e.get('kryti',.62))),AntiAlias=True))
+    c.drawRRect(r,skia.Paint(Color=0xE6FFFFFF,Style=skia.Paint.kStroke_Style,StrokeWidth=4,AntiAlias=True))
+    for x in d: draw(c,x,t,lambda q,tt:(q.get('x',0),q.get('y',0),1.))
+    c.restore(); c.restore()
+def mg_kresli(c,e,t,pos):
+    if e['typ']=='plocha': plocha(c,e,t)
+    elif e['typ']=='odznak': odznak(c,e,t,pos)
+    elif e['typ'] in KAT: KAT[e['typ']](c,e,t,pos)
+    elif e['typ']=='blesk': k=clamp((t-e['od'])/max(.04,e['do']-e['od'])); c.drawRect(skia.Rect(-80,-80,W+80,H+80),skia.Paint(Color=_hex(e.get('barva','#ffffff'),int(255*e.get('sila',1)*(1-k)**2))))
+def aberace(plan,els,t):
+    """rozklad RGB v px: pulz na zacatku a konci karet s efekty.aberace"""
+    A=0
+    for e in els:
+        k=(e.get('efekty') or {}).get('aberace')
+        if e.get('typ')=='plocha' and k:
+            for x in(e['od'],e['do']): A=max(A,k*max(0,1-abs(t-x)/.14))
+            if e['od']<=t<e['do']: A=max(A,k*.18)
+    return int(round(A*16))
+def rgb_rozklad(img,k):
+    o=img.copy(); o[...,0]=np.roll(img[...,0],k,1); o[...,2]=np.roll(img[...,2],-k,1)
+    if img.shape[2]==4: o[...,3]=np.maximum(img[...,3],np.maximum(np.roll(img[...,3],k,1),np.roll(img[...,3],-k,1)))
+    return o
+# ---------- katalog motion grafiky (nazvy v KATALOG.md); samolepka, sklo pod panelem, fokus a prechody resi main()
+def _pop(a): a=clamp(a); return 1+2.70158*(a-1)**3+1.70158*(a-1)**2  # nastup s prekmitem
+_ft={}
+def _fnt(pismo,vaha,vel):
+    if (pismo,vaha) not in _ft: _ft[(pismo,vaha)]=font({'pismo':pismo,'vaha':vaha,'vel':10})[0].getTypeface()
+    f=skia.Font(_ft[(pismo,vaha)],vel); f.setSubpixel(True); f.setEdging(skia.Font.Edging.kAntiAlias); return f
+def _sirka(s,vel,vaha='bold',pismo='inter',proklad=0): f=_fnt(pismo,vaha,vel); return sum(f.measureText(x) for x in s)+proklad*vel*(len(s)-1) if proklad else f.measureText(s)
+def _txt(c,s,x,y,vel,vaha='bold',barva=0xFFFFFFFF,zar='l',pismo='inter',proklad=0):
+    """kratky popisek; y = uckari, zar l/s/p = vlevo/stred/vpravo, proklad = rozestup pismen (nasobek velikosti)"""
+    f=_fnt(pismo,vaha,vel); w=_sirka(s,vel,vaha,pismo,proklad); x-=w if zar=='p' else w/2 if zar=='s' else 0; p=skia.Paint(AntiAlias=True,Color=barva)
+    if not proklad: c.drawString(s,x,y,f,p); return w
+    for ch in s: c.drawString(ch,x,y,f,p); x+=f.measureText(ch)+proklad*vel
+    return w
+def _cislo(e,t):
+    if 'pocitat' not in e: return e.get('cislo','')
+    a0,a1=e['pocitat']; n=a0+(a1-a0)*out5((t-e['od']-.15)/e.get('delka',.9))
+    return e.get('sablona','{}').format(f"{n:,.{e.get('desetiny',0)}f}".replace(',',' ').replace('.',','))
+def _stin(c,r,y,s,a=0x88): c.drawRRect(r.makeOffset(0,y),skia.Paint(Color=skia.ColorSetARGB(a,0,0,0),MaskFilter=skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle,s),AntiAlias=True))
+def statkarta(c,e,t,pos):
+    """/karty-za-rameny: tmava sklenena karta s cislem (popisek, cislo s odpoctem, pod, zeleny stitek)"""
+    X,Y,G=pos(e,t); a=clamp((t-e['od'])/.45); ven=in4((t-(e['do']-.25))/.25)
+    if a<=0 or ven>=1: return
+    V=e.get('vel',1.); w,h=270*V,(200+(38 if e.get('stitek') else 0))*V; fl=math.sin((t-e['od'])*2.3+e.get('faze',0))*7
+    c.save(); c.translate(X,Y+fl); c.rotate(e.get('rotace',0)*(1+1.5*(1-out5(a)))); s=_pop(a)*G; c.scale(s,s)
+    c.saveLayerAlpha(None,int(255*clamp(a*2.5)*(1-ven))); r=skia.RRect.MakeRectXY(skia.Rect(-w/2,-h/2,w/2,h/2),26*V,26*V); _stin(c,r,14*V,26*V)
+    c.drawRRect(r,skia.Paint(AntiAlias=True,Shader=skia.GradientShader.MakeLinear([(0,-h/2),(0,h/2)],[0xEB2A2E36,0xF20E1014])))
+    c.drawRRect(r,skia.Paint(Color=0x3DFFFFFF,Style=skia.Paint.kStroke_Style,StrokeWidth=2*V,AntiAlias=True))
+    L=-w/2+24*V; y=-h/2+44*V
+    c.drawCircle(L+5*V,y-7*V,5*V,skia.Paint(AntiAlias=True,Color=_hex(e.get('tecka','#ff5a4f'))))
+    _txt(c,e.get('popis','').upper(),L+18*V,y,19*V,'semibold',0xB3FFFFFF,proklad=.1)
+    _txt(c,_cislo(e,t),L-3*V,y+84*V,78*V,'extrabold')
+    if e.get('pod'): _txt(c,e['pod'],L,y+122*V,28*V,'medium',0x99FFFFFF)
+    if e.get('stitek'):
+        tw=_sirka(e['stitek'],19*V,'semibold'); c.drawRRect(skia.RRect.MakeRectXY(skia.Rect(L,y+142*V,L+tw+26*V,y+176*V),17*V,17*V),skia.Paint(AntiAlias=True,Color=0x3822C55E))
+        _txt(c,e['stitek'],L+13*V,y+166*V,19*V,'semibold',0xFF4ADE80)
+    c.restore(); c.restore()
+def _sklo_r(e,t):
+    """obdelnik sklenene plochy na obrazovce, kryti, meritko (main pod nim rozmaze zaber)"""
+    a=out5((t-e['od'])/.5); ven=in4((t-(e['do']-.3))/.3); w,h=e.get('sirka',820),e.get('vyska',380); x,y=e.get('x',W/2),e.get('y',1270)+(1-a)*70; s=.9+.1*a
+    return skia.Rect(x-w*s/2,y-h*s/2,x+w*s/2,y+h*s/2),clamp(a*1.6)*(1-ven),s
+def sklo(c,e,t,pos):
+    """/sklo-graf: mlecne sklo, popisek, velke cislo s odpoctem, rostouci sloupce s popisky"""
+    R_,op,s=_sklo_r(e,t)
+    if op<=.003: return
+    rr=skia.RRect.MakeRectXY(R_,36*s,36*s); c.save(); c.saveLayerAlpha(None,int(255*op))
+    c.drawRRect(rr,skia.Paint(AntiAlias=True,Shader=skia.GradientShader.MakeLinear([(0,R_.top()),(0,R_.bottom())],[0x3DFFFFFF,0x12FFFFFF])))
+    c.drawRRect(rr,skia.Paint(AntiAlias=True,Style=skia.Paint.kStroke_Style,StrokeWidth=2.5,Shader=skia.GradientShader.MakeLinear([(R_.left(),R_.top()),(R_.right(),R_.bottom())],[0xB8FFFFFF,0x2EFFFFFF,0x8CFFFFFF])))
+    c.translate(R_.left(),R_.top()); c.scale(s,s); w,h=R_.width()/s,R_.height()/s
+    _txt(c,e.get('popis',''),42,64,30,'medium',0xD9FFFFFF); _txt(c,_cislo(e,t),w-40,100,92,'bold',zar='p')
+    S_=e.get('sloupce',[]); bw=(w-80)/max(1,len(S_)); base=h-64; top=150
+    for i,(lab,v) in enumerate(S_):
+        k=out5((t-e['od']-.3-.08*i)/.6); bh=max(16,(base-top)*v*k); x0=40+i*bw+bw*.15; x1=40+(i+1)*bw-bw*.15; br=skia.RRect.MakeRectXY(skia.Rect(x0,base-bh,x1,base),13,13)
+        c.drawRRect(br,skia.Paint(AntiAlias=True,Shader=skia.GradientShader.MakeLinear([(0,base-bh),(0,base)],[0xF2FFFFFF,0x80FFFFFF])))
+        _txt(c,lab,(x0+x1)/2,base+40,24,'medium',0xB3FFFFFF,zar='s')
+    c.restore(); c.restore()
+def jmenovka(c,e,t,pos):
+    """/jmenovka: oranzova sikma cedulka se jmenem a tmavy stitek s roli"""
+    X,Y,G=pos(e,t); a=clamp((t-e['od'])/.4); b=clamp((t-e['od']-.2)/.35); ven=in4((t-(e['do']-.2))/.2)
+    if a<=0 or ven>=1: return
+    w=_sirka(e['jmeno'],72,'black','poppins')+60; h=104
+    c.save(); c.translate(X,Y); c.scale(G*e.get('vel',1.),G*e.get('vel',1.)); c.saveLayerAlpha(None,int(255*(1-ven)))
+    c.save(); c.rotate(e.get('rotace',-5)-22*(1-out5(a))); s=_pop(a); c.scale(s,s); r=skia.RRect.MakeRectXY(skia.Rect(-w/2,-h/2,w/2,h/2),20,20); _stin(c,r,10,16,0x70)
+    c.drawRRect(r,skia.Paint(AntiAlias=True,Color=_hex(e.get('barva','#e8643c')))); _txt(c,e['jmeno'],0,26,72,'black',zar='s',pismo='poppins'); c.restore()
+    if e.get('role') and b>0:
+        rw=_sirka(e['role'].upper(),24,'bold',proklad=.14); c.save(); c.translate(0,h/2+4+(1-out5(b))*34); c.rotate(e.get('rotace',-5)*.4)
+        c.saveLayerAlpha(None,int(255*clamp(b*2))); r=skia.RRect.MakeRectXY(skia.Rect(-rw/2-20,-2,rw/2+20,40),10,10); c.drawRRect(r,skia.Paint(AntiAlias=True,Color=0xF2141414))
+        _txt(c,e['role'].upper(),0,28,24,'bold',zar='s',proklad=.14); c.restore(); c.restore()
+    c.restore(); c.restore()
+IKONY=('domek','klic','graf','procenta','kalendar','telefon','mince','dokument','cepice','kosik')
+def _ikona(n):
+    """carove ikony v ctverci -0,5..0,5"""
+    q=skia.Path()
+    def L(*p,z=False):
+        q.moveTo(*p[0]); [q.lineTo(*x) for x in p[1:]]
+        if z: q.close()
+    O=lambda x,y,r:q.addCircle(x,y,r)
+    if n=='domek': L((-.46,-.02),(0,-.42),(.46,-.02)); L((-.33,-.14),(-.33,.42),(.33,.42),(.33,-.14)); L((-.09,.42),(-.09,.16),(.09,.16),(.09,.42))
+    elif n=='klic': O(-.26,0,.19); L((-.07,0),(.46,0)); L((.3,0),(.3,.15)); L((.42,0),(.42,.12))
+    elif n=='graf': L((-.42,-.44),(-.42,.42),(.46,.42)); L((-.3,.24),(-.08,.02),(.1,.14),(.4,-.26)); L((.22,-.26),(.4,-.26),(.4,-.08))
+    elif n=='procenta': O(-.24,-.24,.13); O(.24,.24,.13); L((.34,-.36),(-.34,.36))
+    elif n=='kalendar': q.addRRect(skia.RRect.MakeRectXY(skia.Rect(-.42,-.32,.42,.42),.07,.07)); L((-.42,-.1),(.42,-.1)); L((-.2,-.46),(-.2,-.2)); L((.2,-.46),(.2,-.2)); L((-.2,.1),(-.06,.1)); L((.08,.1),(.22,.1)); L((-.2,.26),(-.06,.26))
+    elif n=='telefon': q.addRRect(skia.RRect.MakeRectXY(skia.Rect(-.27,-.47,.27,.47),.09,.09)); L((-.08,.36),(.08,.36))
+    elif n=='mince': O(0,0,.42); O(0,0,.3); L((0,-.18),(0,.18))
+    elif n=='dokument': L((-.32,-.45),(.14,-.45),(.34,-.25),(.34,.45),(-.32,.45),z=True); L((.14,-.45),(.14,-.25),(.34,-.25)); L((-.17,-.04),(.19,-.04)); L((-.17,.12),(.19,.12)); L((-.17,.28),(.06,.28))
+    elif n=='cepice': L((-.48,-.12),(0,-.34),(.48,-.12),(0,.1),z=True); L((-.28,-.02),(-.28,.22),(0,.32),(.28,.22),(.28,-.02)); L((.48,-.12),(.48,.2))
+    elif n=='kosik': L((-.48,-.36),(-.33,-.36),(-.2,.16),(.36,.16),(.46,-.22),(-.27,-.22)); O(-.13,.33,.07); O(.3,.33,.07)
+    else: raise SystemExit(f'neznama ikona {n}, jsou: {IKONY}')
+    return q
+def neon(c,e,t,pos):
+    """/neon-ikona: svitici zluta carova ikona, nakresli se a problikne"""
+    X,Y,G=pos(e,t); k=clamp((t-e['od'])/e.get('in_s',.6)); f=round(t*FPS); h=lambda s:(zlib.crc32(f'{s}{f}{e["ikona"]}'.encode())%1000)/1000
+    on=.12 if k<1 and h('a')<.4*(1-k) else 1.
+    if t>e['do']-.25 and h('b')<.55: return
+    if '_q' not in e: e['_q']=_ikona(e['ikona'])
+    V=e.get('vel',280)*G; col=_hex(e.get('barva','#ffd84a')); pe=skia.TrimPathEffect.Make(0,max(.002,out5(k*1.1))) if k<1 else None
+    c.save(); c.translate(X,Y+math.sin((t-e['od'])*2)*6); c.scale(V,V)
+    for sw,bl,al,cl in((.12,.14,.35,col),(.07,.035,.85,col),(.032,0,1,0xFFFFF7CC)):
+        p=skia.Paint(AntiAlias=True,Color=cl); p.setStyle(skia.Paint.kStroke_Style); p.setStrokeWidth(sw); p.setStrokeCap(skia.Paint.kRound_Cap); p.setStrokeJoin(skia.Paint.kRound_Join); p.setAlphaf(al*on)
+        if bl: p.setMaskFilter(skia.MaskFilter.MakeBlur(skia.kNormal_BlurStyle,bl))
+        if pe: p.setPathEffect(pe)
+        c.drawPath(e['_q'],p)
+    c.restore()
+_EMO=[]
+def _emo():
+    if not _EMO:
+        f=next((x for x in('C:/Windows/Fonts/seguiemj.ttf','/System/Library/Fonts/Apple Color Emoji.ttc','/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf') if os.path.exists(x)),None)
+        if not f: raise SystemExit('chybi barevne emoji pismo')
+        _EMO.append(skia.Typeface.MakeFromData(skia.Data.MakeWithCopy(open(f,'rb').read())))
+    return _EMO[0]
+def emoji(c,e,t,pos):
+    """/3d-ikona: barevna ikona (emoji), naskoci, kyve se a vznasi"""
+    X,Y,G=pos(e,t); a=clamp((t-e['od'])/.45); ven=in4((t-(e['do']-.2))/.2)
+    if a<=0 or ven>=1: return
+    V=e.get('vel',220); f=skia.Font(_emo(),V); w=f.measureText(e['znak']); s=_pop(a)*G*(1-.5*ven); q=t-e['od']
+    c.save(); c.translate(X,Y+math.sin(q*2.6+e.get('faze',0))*10); c.rotate(e.get('rotace',0)+math.sin(q*1.7)*4-25*(1-out5(a))); c.scale(s,s)
+    c.saveLayer(None,skia.Paint(ImageFilter=skia.ImageFilters.DropShadow(0,V*.07,V*.06,V*.06,0x80000000))); c.drawString(e['znak'],-w/2,V*.36,f,skia.Paint(AntiAlias=True)); c.restore(); c.restore()
+def zavorky(c,e,t,pos):
+    """/fokus: rohove zavorky kolem obliceje (rozmazani pozadi dela main)"""
+    X,Y,G=pos(e,t); u=G*e['_u']; a=out5((t-e['od'])/.35); ven=in4((t-(e['do']-.2))/.2)
+    if t<e['od'] or ven>=1: return
+    s=(1.55-.55*a)*e.get('vel',1.); hx,hy=.82*u*s,.95*u*s; cy=Y+.92*u; L=.32*u*e.get('vel',1.)
+    p=skia.Paint(AntiAlias=True,Color=0xFFFFFFFF); p.setStyle(skia.Paint.kStroke_Style); p.setStrokeWidth(7); p.setAlphaf(clamp(a*1.5)*(1-ven))
+    for sx in(-1,1):
+        for sy in(-1,1): q=skia.Path(); q.moveTo(X+sx*hx,cy+sy*(hy-L)); q.lineTo(X+sx*hx,cy+sy*hy); q.lineTo(X+sx*(hx-L),cy+sy*hy); c.drawPath(q,p)
+def _fokus_vaha(e,t,K):
+    """kolik rozmazat: 0 v elipse kolem obliceje, 1 venku"""
+    x,y,u=K.hlava(t); op=clamp((t-e['od'])/.35)*(1-in4((t-(e['do']-.25))/.25)); yy,xx=np.mgrid[0:H:4,0:W:4].astype(np.float32)
+    d=np.hypot((xx-x)/(1.45*u),(yy-(y+.85*u))/(1.9*u)); return cv2.resize(np.clip((d-.8)/.45,0,1)*op,(W,H))
+def foto(c,e,t,pos):
+    """/foto-v-ruce: plovouci fotka se zaoblenymi rohy a popiskem"""
+    X,Y,G=pos(e,t); a=clamp((t-e['od'])/.5); ven=in4((t-(e['do']-.22))/.22)
+    if a<=0 or ven>=1: return
+    im=e['_img']; w=e.get('sirka',300); h=w*e.get('pomer',1.4); s=_pop(a)*G*(1-.3*ven); q=t-e['od']
+    c.save(); c.translate(X,Y+math.sin(q*2.2)*10+(1-out5(a))*90); c.rotate(e.get('rotace',6)+math.sin(q*1.5)*2); c.scale(s,s); c.saveLayerAlpha(None,int(255*clamp(a*2)*(1-ven)))
+    r=skia.RRect.MakeRectXY(skia.Rect(-w/2,-h/2,w/2,h/2),24,24); _stin(c,r,16,22); c.save(); c.clipRRect(r,True); k=max(w/im.width(),h/im.height()); sw,sh=w/k,h/k
+    c.drawImageRect(im,skia.Rect.MakeXYWH((im.width()-sw)/2,(im.height()-sh)/2,sw,sh),skia.Rect(-w/2,-h/2,w/2,h/2),skia.SamplingOptions(skia.FilterMode.kLinear,skia.MipmapMode.kLinear),skia.Paint(AntiAlias=True))
+    if e.get('popis'): c.drawRect(skia.Rect(-w/2,h/2-150,w/2,h/2),skia.Paint(Shader=skia.GradientShader.MakeLinear([(0,h/2-150),(0,h/2)],[0x00000000,0xB0000000]))); _txt(c,e['popis'],-w/2+22,h/2-26,46,'extrabold')
+    c.restore(); c.drawRRect(r,skia.Paint(AntiAlias=True,Color=0x80FFFFFF,Style=skia.Paint.kStroke_Style,StrokeWidth=3)); c.restore(); c.restore()
+def castice(c,e,t,pos):
+    """/penize: vybuch emoji (bankovky), ktere odletuji a padaji"""
+    n=e.get('pocet',16); P=np.random.default_rng(e.get('seed',7)).uniform(size=(n,6)); T=t-e['od']; x0,y0=e.get('x',W/2),e.get('y',H*.62)
+    for i in range(n):
+        tt=T-P[i,0]*.15
+        if tt<=0: continue
+        ang=-2.35+1.55*P[i,1]; v=1300+1100*P[i,2]; x=x0+math.cos(ang)*v*tt; y=y0+math.sin(ang)*v*tt+1600*tt*tt
+        if y>H+250: continue
+        V=90+70*P[i,3]; f=skia.Font(_emo(),V); w=f.measureText(e['znak'])
+        c.save(); c.translate(x,y); c.rotate((P[i,4]-.5)*900*tt); c.scale(min(1,tt/.08)*(.25+.75*abs(math.cos(tt*7+P[i,5]*6))),min(1,tt/.08)); c.drawString(e['znak'],-w/2,V*.36,f,skia.Paint(AntiAlias=True)); c.restore()
+KAT={'statkarta':statkarta,'sklo':sklo,'jmenovka':jmenovka,'neon':neon,'emoji':emoji,'zavorky':zavorky,'foto':foto,'castice':castice}
+def rozmaz(img,s):
+    """rychle rozmazani celeho snimku (pres ctvrtinove rozliseni)"""
+    if s<.5: return img
+    m=cv2.resize(img,(W//4,H//4),interpolation=cv2.INTER_AREA); return cv2.resize(cv2.GaussianBlur(m,(0,0),s/4),(W,H),interpolation=cv2.INTER_LINEAR)
+def _rr_maska(R_,r):
+    """mekka maska zaobleneho obdelniku pres cely snimek"""
+    m=np.zeros((H,W),np.float32); x0,y0=max(0,int(R_.left())),max(0,int(R_.top())); x1,y1=min(W,int(R_.right())+1),min(H,int(R_.bottom())+1)
+    if x1<=x0 or y1<=y0: return m
+    yy,xx=np.mgrid[y0:y1,x0:x1].astype(np.float32)+.5; cx,cy=R_.centerX(),R_.centerY()
+    d=np.hypot(np.maximum(abs(xx-cx)-(R_.width()/2-r),0),np.maximum(abs(yy-cy)-(R_.height()/2-r),0))-r; m[y0:y1,x0:x1]=np.clip(.5-d,0,1); return m
+def samolepka_priprav(base,a,e):
+    """/samolepka: zmrazeny snimek, postava s bilym obrysem, pozadi ztmavene"""
+    m=a[...,0]; k=e.get('obrys',16); ring=cv2.dilate((m>.5).astype(np.uint8),cv2.getStructuringElement(cv2.MORPH_ELLIPSE,(2*k+1,2*k+1))).astype(np.float32)
+    ring=np.maximum(cv2.GaussianBlur(ring,(0,0),1.3),m); st=np.dstack([base*m[...,None]+(ring-m)[...,None],ring]).astype(np.float32)
+    ys,xs=np.nonzero(m>.5); cx,cy=(xs.mean(),ys.mean()) if len(xs) else (W/2,H/2)
+    return dict(st=st,bg=rozmaz(base,e.get('rozostrit',8))*(1-e.get('ztmavit',.35)),sh=cv2.GaussianBlur(ring,(0,0),16),c=(float(cx),float(cy)))
+def samolepka(e,t):
+    S=e['_st']; a=clamp((t-e['od'])/.32); M=cv2.getRotationMatrix2D(S['c'],e.get('rotace',2.5)*out5(a),1+e.get('zvetseni',.07)*_pop(a))
+    st=cv2.warpAffine(S['st'],M,(W,H)); sh=np.roll(cv2.warpAffine(S['sh'],M,(W,H)),18,0)[...,None]
+    return st[...,:3]+S['bg']*(1-.55*sh)*(1-st[...,3:]),st[...,3:]
 # ---------- kamera
 class Kamera:
     """Drzi hlavu vodorovne presne ve stredu obrazu. Kde na to sirka zaberu nestaci, sama priblizi. Texty visi na hlave (rychlejsi tracking)."""
@@ -221,20 +521,38 @@ class Kamera:
             if c0-.2<=t<c0-1e-6: q=in4((t-c0+.2)/.2); return 1+.35*q,q*760,q*420
             if c0-1e-6<=t<c0+.34: q=1-out5((t-c0)/.34); return 1+.35*q,-q*760,-q*420
         return 1,0,0
-    def Ms(k,t,text=False): z,x,y=k.svih(t,text); return np.array([[z,0,W/2*(1-z)+x],[0,z,H*.4*(1-z)+y],[0,0,1]],float)
+    def Ms(k,t,text=False):
+        z,x,y=k.svih(t,text)
+        for t0,s in k.plan.get('otresy',[]):  # otres pri dopadu: rychle tlumene kmitani
+            q=t-t0
+            if 0<=q<.4: a=s*(1-q/.4)**2; x+=a*math.sin(q*95); y+=a*.7*math.cos(q*77)
+        M=np.array([[z,0,W/2*(1-z)+x],[0,z,H*.4*(1-z)+y],[0,0,1]],float)
+        for v in k.plan.get('prechody',[]):  # /vir: otoceni se zoomem pres strih (pred nim se roztaci, po nem dotaci)
+            q=(t-v['cas'])/(v.get('delka',.5)/2)
+            if v.get('typ')=='vir' and -1<=q<1:
+                p=in4(1+q) if q<0 else 1-out5(q); a=math.radians(v.get('uhel',40))*(p if q<0 else -p); s=1+v.get('zoom',.35)*p; ca,sa=math.cos(a)*s,math.sin(a)*s
+                M=np.array([[ca,-sa,W/2-ca*W/2+sa*H/2],[sa,ca,H/2-sa*W/2-ca*H/2],[0,0,1]])@M
+        return M
     def M(k,t,f=None):  # f = cas trackingu; behem zaverky stoji, aby tracking nerozmazal oblicej
         s,x,y=k.zaklad(t,f); return k.Ms(t)@np.array([[s,0,x],[0,s,y],[0,0,1]],float)
     def hlava(k,t):
         """na obrazovce: stred x, temeno y, sirka hlavy"""
         s,x,y=k.zaklad(t); h=k.v(k.hl,t); return s*h[0]+x,s*h[1]+y,s*h[2]
 def main():
-    pf=sys.argv[1]; plan=json.load(open(pf)); root=os.path.dirname(os.path.abspath(pf)); R=lambda p:p if os.path.isabs(p) else os.path.join(root,p)
+    pf=sys.argv[1]; plan=json.load(open(pf,encoding='utf-8')); root=os.path.dirname(os.path.abspath(pf)); R=lambda p:p if os.path.isabs(p) else os.path.join(root,p)
     still=[float(x) for x in sys.argv[3].split(',')] if '--still' in sys.argv else None
     out=R(plan.get('vystup','vystup')); cache=root+'/.cache'; os.makedirs(out+'/resolve',exist_ok=True); os.makedirs(cache,exist_ok=True)
-    clips=plan['klipy']; t=0; ms=[]
+    clips=plan['klipy']; t=0; ms=[]; hs=[]; rozsah={}
+    BEZ=bool(plan.get('bez_masky') or os.environ.get('REEL_BEZ_MASKY')); RY=bool('--rychle' in sys.argv or os.environ.get('REEL_RYCHLE')); Q=1 if RY else 2  # rychle = koncept: mene podsnimku, zaber v 1080p
+    if BEZ: print('bez masky (hlava podle obliceje)'); 
+    if RY: print('rychly koncept')
+    for c in clips: r=rozsah.setdefault(R(c['soubor']),[9e9,0]); r[0]=min(r[0],c['od']); r[1]=max(r[1],c['do']+.1)
+    PM=[(e['od']-.08,e['do']+.04) for e in plan['prvky'] if e.get('maska') or e.get('typ')=='samolepka']  # kde je bez plne masky potreba maska
     for c in clips:
-        c['n']=round((c['do']-c['od'])*FPS); c['t0']=t; t+=c['n']/FPS; c['soubor']=R(c['soubor']); ms.append(matte(c['soubor'],c['od'],c['n'],cache))
-    N=sum(c['n'] for c in clips); T=N/FPS; K=Kamera(plan,clips,np.concatenate([heads(m) for m in ms]))
+        c['n']=round((c['do']-c['od'])*FPS); c['t0']=t; t+=c['n']/FPS; c['soubor']=R(c['soubor']); 
+        if BEZ: ms.append(_Castecna(c,[(max(0,round((a-c['t0'])*FPS)),min(c['n'],round((b-c['t0'])*FPS))) for a,b in PM if min(c['n'],round((b-c['t0'])*FPS))>max(0,round((a-c['t0'])*FPS))],cache)); hs.append(hlavy_oblicej(c['soubor'],c['od'],c['n'],cache))
+        else: ms.append(maska(c['soubor'],c['od'],c['n'],cache,rozsah[c['soubor']])); hs.append(heads(ms[-1]))
+    N=sum(c['n'] for c in clips); T=N/FPS; K=Kamera(plan,clips,np.concatenate(hs))
     els=plan['prvky']; grp={}
     for e in els:
         if e.get('ven')=='blik' or 'blikne' in e: e['do']=math.ceil(e['do']*FPS-1e-6)/FPS
@@ -244,10 +562,11 @@ def main():
         """x stred postavy, y od temene (vzadu) nebo od brady (vpredu), meritko podle velikosti postavy; vse v px na obrazovce"""
         x,y,u=K.hlava(e['_tp'] if e.get('pevne') else t); G=min(1.35,max(.75,u/e['_u'])); front=e.get('kotva','brada' if e.get('vrstva','vpredu')=='vpredu' else 'temeno')=='brada'; px,py=e.get('posun',(0,0)); qx,qy=e.get('_pp',(0,0)); return x+e.get('x',0)*(out5((t-e['_od2'])/.4) if '_od2' in e else 1)*G+px+qx,y+(1.5*u if front else 0)+(e.get('y',0)+e.get('_s',0))*G+py+qy,G
     for e in els:
-        e['_u']=grp[e.get('skupina',id(e))][2]; e['_dy']=0; e['_tp']=max(e['od'],0)+e.get('in_s',.55)  # _tp: kde stoji text, ktery nesleduje maklere
-        if e.get('typ')=='orbit': e['_imgs']=[skia.Image.open(R(x)) for x in e['fotky']]; continue
+        e['_u']=grp[e.get('skupina',id(e))][2]; e['_dy']=0; e['_tp']=max(e['od'],0)+e.get('in_s',.55)  # _tp: kde stoji text, ktery nesleduje mluvciho
+        if e.get('typ')=='orbit': e['_imgs']=[obr(R(x)) for x in e['fotky']]; continue
+        if e.get('typ') in MG: mg_priprav(e,R); continue
         if e.get('typ')=='karta':
-            if e.get('obrazek'): e['_img']=skia.Image.open(R(e['obrazek']))
+            if e.get('obrazek'): e['_img']=obr(R(e['obrazek']))
             continue
         e['_cnt']={}; e['_b']=sazba({**e,'text':e['sablona'].format(f"{e['pocitat'][1]:,}".replace(',',' '))} if 'pocitat' in e else e); P=[pos(e,x) for x in np.arange(e['od'],min(T,e['do']),.04)]
         k=min((2*min(x,W-x)-110)/(e['_b'][1]*g*1.02) for x,_,g in P)  # vejit se symetricky kolem postavy, nikdy neuhybat do strany
@@ -267,7 +586,7 @@ def main():
         ok={'_u','_s','_od2','_pp','_id','_dy','_tp'}; cam=[]
         for i in range(N):
             t=i/FPS; z,x,y=K.svih(t,True); h=K.hlava(t); cam.append([round(z,4),round(W/2*(1-z)+x,2),round(H*.4*(1-z)+y,2),*[round(float(v),2) for v in h]])
-        json.dump({'els':[{k:v for k,v in e.items() if not k.startswith('_') or k in ok} for e in els],'cam':cam,'T':T},open(sys.argv[sys.argv.index('--rozlozeni')+1],'w'),ensure_ascii=False,default=lambda o:float(o) if hasattr(o,'__float__') else None)
+        json.dump({'els':[{k:v for k,v in e.items() if not k.startswith('_') or k in ok} for e in els],'cam':cam,'T':T},open(sys.argv[sys.argv.index('--rozlozeni')+1],'w',encoding='utf-8'),ensure_ascii=False,default=lambda o:float(o) if hasattr(o,'__float__') else None)
         return
     if '--podklad' in sys.argv:  # lehke video pro zivy nahled: nahore obraz, dole maska postavy, zvuk z klipu
         o=sys.argv[sys.argv.index('--podklad')+1]; w2,h2=540,960; f=0
@@ -290,13 +609,13 @@ def main():
         act=[e for e in els if (e.get('typ')=='orbit' or e.get('vrstva','vpredu')==name) and e['od']-.04<=f/FPS+.04 and f/FPS<e['do']+.04]
         act=[e for e in act if not blik(e,f)]
         if not act: return None
-        t=f/FPS; mv=any(e.get('typ')=='orbit' or t<e['od']+max(.36,e.get('in_s',.34)) and e.get('dovnitr','znaky') not in('znaky','strih') or t>e['do']-.24 for e in act) or moving(f); n=(64 if any(e.get('draha',0)>400 and t<e['od']+.16 or e.get('ven') in('zleva','zprava') and t>e['do']-.2 for e in act) else sub(f)) if mv else 1; acc=0
+        t=f/FPS; mv=any(e.get('typ')=='orbit' or t<e['od']+max(.36,e.get('in_s',.34)) and e.get('dovnitr','znaky') not in('znaky','strih') or t>e['do']-.24 for e in act) or moving(f); n=(64 if any(e.get('draha',0)>400 and t<e['od']+.16 or e.get('ven') in('zleva','zprava') and t>e['do']-.2 for e in act) else sub(f)) if mv else 1; n=min(n,8) if RY else n; acc=0
         for k in range(n):
             tt=t+(k/n*.8/FPS if n>1 else 0); c=surf.getCanvas(); c.clear(0); c.save(); M=K.Ms(tt,True); c.concat(skia.Matrix(M.flatten().tolist()))
-            for e in act: orbit(c,e,t+(tt-t)*.4,name,pos) if e.get('typ')=='orbit' else draw(c,e,tt,pos)
+            for e in act: orbit(c,e,t+(tt-t)*.4,name,pos) if e.get('typ')=='orbit' else mg_kresli(c,e,tt,pos) if e.get('typ') in MG else draw(c,e,tt,pos)
             c.restore(); acc=acc+surf.toarray(colorType=skia.kRGBA_8888_ColorType,alphaType=skia.kPremul_AlphaType).astype(np.float32)if hasattr(skia,'kPremul_AlphaType') else 0
         return acc/n/255
-    def sub(f): return 40 if any(-.22<f/FPS-x<.2 for x in [c['t0'] for c in clips[1:] if c.get('prechod')=='svih']+plan.get('svihy',[])) else 16
+    def sub(f): return (6 if RY else 40) if any(-.22<f/FPS-x<.2 for x in [c['t0'] for c in clips[1:] if c.get('prechod')=='svih']+plan.get('svihy',[])) or any(abs(f/FPS-v['cas'])<v.get('delka',.5)/2 for v in plan.get('prechody',[]) if v.get('typ')=='vir') else (3 if RY else 16)
     def moving(f): return (lambda A,B:max(abs((B-A)@[x,y,1])[:2].max() for x in(0,W) for y in(0,H))>5)(K.M(f/FPS),K.M((f+.8)/FPS,f/FPS))
     def warp(img,f,k):
         S=np.diag([1/k,1/k,1.]); n=sub(f) if moving(f) else 1; acc=0
@@ -317,15 +636,33 @@ def main():
             js=[round(s*FPS)-f for s in still if 0<=round(s*FPS)-f<c['n']]
             if not js: f+=c['n']; continue
             j0,j1=min(js),max(js)+1; f+=j0
-        for j,fr in enumerate(frames(c['soubor'],c['od']+j0/FPS,j1-j0,W*2,H*2,'rgb48le',np.uint16),j0):
+        for j,fr in enumerate(frames(c['soubor'],c['od']+j0/FPS,j1-j0,W*Q,H*Q,'rgb48le',np.uint16),j0):
             if still and f not in {round(s*FPS) for s in still}: f+=1; continue
-            base=warp(cv2.GaussianBlur(fr,(3,3),0),f,2)/65535; a=np.clip(warp(m[j],f,1)/255,0,1)[...,None]
+            base=warp(cv2.GaussianBlur(fr,(3,3),0) if Q>1 else fr,f,Q)/65535; mj=m[j]; a=np.zeros((H,W,1),np.float32) if mj is None else np.clip(warp(mj,f,1)/255,0,1)[...,None]
+            t=f/FPS
+            for e in els:  # /samolepka: zmrazeny snimek s vystrizenou postavou
+                if e.get('typ')=='samolepka' and e['od']<=t<e['do']:
+                    if '_st' not in e: e['_st']=samolepka_priprav(base,a,e)
+                    base,a=samolepka(e,t)
             g=np.zeros((H,W,4),np.float32); bk=layer('vzadu',f); fg=layer('vpredu',f)
             if bk is not None:  # postava vrha na grafiku za sebou mekky stin
                 st=cv2.GaussianBlur(cv2.resize(a[...,0],(W//4,H//4),interpolation=cv2.INTER_AREA),(0,0),9); st=cv2.resize(np.roll(st,4,0),(W,H))[...,None]; bk[...,:3]*=1-.3*st; g=bk*(1-a)
+            for e in els:  # rozmazany zaber jako vrstva grafiky: pod sklem (/sklo-graf) a kolem obliceje (/fokus)
+                if not e['od']<=t<e['do']: continue
+                if e.get('typ')=='sklo': R_,op,s=_sklo_r(e,t); w=(_rr_maska(R_,36*s)*op)[...,None]; bl=rozmaz(base,e.get('rozostrit',30))*1.08
+                elif e.get('typ')=='zavorky' and e.get('rozostrit'): w=(_fokus_vaha(e,t,K)[...,None])*(1-a); bl=rozmaz(base,e['rozostrit'])
+                else: continue
+                if w.max()>0: g=np.concatenate([np.clip(bl,0,1)*w,w],2)+g*(1-w)
             if fg is not None: g=fg+g*(1-fg[...,3:])
+            pl=layer('plne',f)  # celoobrazove karty, b-roll, blesk
+            if pl is not None: g=pl+g*(1-pl[...,3:])
+            ka=aberace(plan,els,f/FPS)
+            if ka: g=rgb_rozklad(g,ka)
+            for v in plan.get('prechody',[]):  # /rozostreni: cely obraz se na strihu rozmaze a zaostri
+                q=1-abs(t-v['cas'])/(v.get('delka',.4)/2)
+                if v.get('typ')=='rozostreni' and q>0: s=v.get('sila',34)*smooth(q); base=rozmaz(base,s); g=rozmaz(g,s)
             pv=np.clip(g[...,:3]+base*(1-g[...,3:]),0,1)
-            if still: cv2.imwrite(f'{kam}/still_{f/FPS:05.2f}.jpg',(pv[...,::-1]*255).astype(np.uint8))
+            if still: open(f'{kam}/still_{f/FPS:05.2f}.jpg','wb').write(cv2.imencode('.jpg',(pv[...,::-1]*255).astype(np.uint8))[1].tobytes())
             else:
                 st=np.concatenate([np.where(g[...,3:]>1e-4,g[...,:3]/np.maximum(g[...,3:],1e-4),0),g[...,3:]],2)
                 eb.stdin.write((np.clip(base,0,1)*65535).astype(np.uint16).tobytes()); eg.stdin.write((np.clip(st,0,1)*65535).astype(np.uint16).tobytes()); ep.stdin.write((pv*255+.5).astype(np.uint8).tobytes())

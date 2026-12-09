@@ -1,17 +1,41 @@
 """Stavebnice planu. V plan.py: from styl import *; strih(...); prvky; uloz(). Spoustet ve slozce projektu. Priklad: _system/vzor_plan.py"""
 import json,glob,re,os,sys
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__))); import luxe
-E=[]; K=[]; Z=[]; S=[]; FPS=25; KURZIVA=True
+from cesty import utf8; utf8()
+E=[]; K=[]; Z=[]; S=[]; O=[]; PR=[]; FPS=25; KURZIVA=True
+PISMO=None  # 'inter' = cisty styl jako v inspiraci; None = Poppins
 Y=118  # jedine misto pro Regular text: na hrudi pod bradou
 _n=lambda s:re.sub(r'[^\w+%]','',s.lower()); _w=[]
 def strih(kusy):
     """[(cast nazvu klipu, od, do[, 'svih'])] v poradi ve videu"""
-    P=json.load(open('.cache/prepis.json')); t=0
+    P=json.load(open('.cache/prepis.json',encoding='utf-8')); t=0
     for c,od,do,*pr in kusy:
         m=[k for k in P if c in k]; assert len(m)==1,f'{c}: odpovida {m}'
         n=round((do-od)*FPS); K.append(dict(soubor=P[m[0]]['soubor'],od=od,do=do,**({'prechod':pr[0]} if pr else {}))); S.append(t)
         _w.extend((_n(x['w']),round(t+x['s']-od,3),round(t+x['e']-od,3)) for x in P[m[0]]['slova'] if od-.05<=x['s']<do); t+=n/FPS
     S.append(t)
+def bez_pauz(c,od,do,prah=19,min_pauza=.14,pred=.05,po=.07):
+    """usek klipu bez pauz a nadechu -> kusy pro strih(): vse, co je o vic nez `prah` dB tissi nez rec a trva aspon `min_pauza` s, jde pryc.
+    pred/po = kolik ticha nechat pred slovem a za nim. Vychozi pravidlo: pauzy a nadechy vzdy pryc."""
+    import numpy as np,soundfile as sf
+    P=json.load(open('.cache/prepis.json',encoding='utf-8')); m=[k for k in P if c in k]; assert len(m)==1,f'{c}: odpovida {m}'
+    y,sr=sf.read(f'.cache/{m[0]}.wav'); h=sr//100; y=y[:len(y)//h*h]; e=20*np.log10(np.sqrt((y.reshape(-1,h)**2).mean(1))+1e-9)
+    a,b=int(od*100),min(len(e),int(do*100)); ref=np.percentile(e[a:b],90); q=e[a:b]<ref-prah; ven=[]; i=0
+    while i<len(q):
+        if q[i]:
+            j=i
+            while j<len(q) and q[j]: j+=1
+            x0,x1=(a+i)/100,(a+j)/100
+            if x1-x0>=min_pauza or i==0 or j==len(q): ven.append((od if i==0 else x0+po,do if j==len(q) else x1-pred))
+            i=j
+        else: i+=1
+    kusy=[]; t0=od
+    for x0,x1 in ven:
+        if x1-x0>.04:
+            if x0-t0>.1: kusy.append((c,round(t0,3),round(x0,3)))
+            t0=max(t0,x1)
+    if do-t0>.1: kusy.append((c,round(t0,3),round(do,3)))
+    print(f'bez pauz: {len(kusy)} kusu, {sum(k[2]-k[1] for k in kusy):.2f}s z {do-od:.2f}s'); return kusy
 def _f(text,n,po): m=[x for x in _w if x[0]==_n(text) and x[1]>=po]; assert len(m)>=n,f'slovo {text} v rezu neni'; return m[n-1]
 def t(text,n=1,po=-9): return _f(text,n,po)[1]      # zacatek slova ve vyslednem videu; n = kolikaty vyskyt, po = az po case
 def konec(text=None,n=1,po=-9): return _f(text,n,po)[2] if text else S[-1]
@@ -32,13 +56,16 @@ def _luxe(e):
     if e.get('ven') in('strih','blik'): L['out']['on']=0
     e['luxe']=L
 def _sab(n,od): d=dict(SABLONY[n],sablona_luxe=n); d.update(lesk=od+.35) if n=='shine' else None; return d
-def p(text,od,do,y,vel,**k): assert do>od,(text,od,do); E.append(dict(text=text,od=od,do=do,y=y,vel=vel,_id=f'{text}@{od:.2f}',**k)); _luxe(E[-1])
+def p(text,od,do,y,vel,**k):
+    assert do>od,(text,od,do)
+    if PISMO and 'pismo' not in k: k['pismo']=PISMO
+    E.append(dict(text=text,od=od,do=do,y=y,vel=vel,_id=f'{text}@{od:.2f}',**k)); _luxe(E[-1])
 def nad(text,od,do,vel,vys=.06,barva='zluta',sablona='tracking',**k):
     """velke slovo za hlavou (hook, hlavni cislo)"""
     p(text,od,do,(.1-vys)*vel,vel,vrstva='vzadu',barva=barva,misto='nad',**{**_sab(sablona,od),**k})
-def hook(text,do,vel,slovo_t,barva='zluta',**k):
+def hook(text,do,vel,slovo_t,barva='zluta',vys=.1,**k):
     """hook za hlavou uz na prvnim snimku, Luxe Shine: lesk a zvuk prijdou na vyslovene slovo"""
-    nad(text,-1,do,vel,vys=.1,barva=barva,sablona='shine',**{'dovnitr':'strih','lesk':slovo_t,**k}); Z.append(['duraz',slovo_t+.06,-10])
+    nad(text,-1,do,vel,vys=vys,barva=barva,sablona='shine',**{'dovnitr':'strih','lesk':slovo_t,**k}); Z.append(['duraz',slovo_t+.06,-10])
 def hrud(text,od,do,vel,y=0,barva='sklo',sablona='tracking',**k): p(text,od,do,Y+60+vel*.62+y,vel,barva=barva,misto='hrud',**{**_sab(sablona,od),'zvuk':'nastup',**k})
 def spolu(m,t1,v,t2,do,vel,mv=82,barva='zluta',sablona='tracking',vyska=None,zanor=None,odsad=.05,**k):
     """maly radek zastrceny vlevo nahore do velkeho slova; zlute ho prekryva, u skla je maly navrchu"""
@@ -49,6 +76,81 @@ def spolu(m,t1,v,t2,do,vel,mv=82,barva='zluta',sablona='tracking',vyska=None,zan
 def titulky(ws,do):
     """[(1-2 slova, cas)], bezna rec na hrudi, Luxe Slide"""
     for i,(w,x) in enumerate(ws): p(w,x,ws[i+1][1] if i+1<len(ws) else do,Y,80,vaha='regular',kurziva=KURZIVA,dovnitr='luxe',in_s=.3,ven='strih',skupina=f't{ws[0][1]}',zvuk='slovo',pan=.15*(-1)**i,titulek=1)
+# ---------- motion grafika (popis v STYL.md, kresli reel.py)
+def txt(text,vel=120,y=0,od=None,**k):
+    """text do karty: y px od stredu obrazovky, od = absolutni cas (jinak postupne po kartě); pocitat=[od,do], sablona='{} let' = cislo nabehne"""
+    d=dict(text=text,vel=vel,y=y,**k)
+    if od is not None: d['od']=od
+    return d
+def karta_plna(od,do,texty,pozadi='#6e0f1f',symbol=None,vstup='zoom',vystup='strih',efekty=None,zvuk='dopad',otres=14,**k):
+    """celoobrazova karta s typografii (jako v inspiraci): pozadi '#hex' nebo [nahore, dole]; symbol=dict(text='%',vel=1500,kryti=.1) velky v pozadi"""
+    E.append(dict(typ='plocha',vrstva='plne',od=od,do=do,pozadi=pozadi,texty=list(texty),symbol=symbol,vstup=vstup,vystup=vystup,in_s=.32,
+                  efekty={'zrno':.06,'vinetace':.3} if efekty is None else efekty,zvuk=zvuk,**k))
+    if otres: O.append([max(od,0),otres])
+def broll(soubor,od,do,video_od=0,texty=(),cb=False,ken=(1.,1.1),vstup='strih',vystup='strih',ztmavit=0,efekty=None,zvuk='svih',**k):
+    """zaber pres celou obrazovku (soubor z broll/), pomale najeti ken=(z0,z1), cb = cernobile, ztmavit 0-1 kvuli textu navrch"""
+    E.append(dict(typ='plocha',vrstva='plne',video=soubor,video_od=video_od,od=od,do=do,texty=list(texty),cb=cb,ken=list(ken),vstup=vstup,vystup=vystup,ztmavit=ztmavit,
+                  efekty={'zrno':.05} if efekty is None else efekty,zvuk=zvuk,**k))
+def odznak(text,od,do,pod=None,vel=150,y=0,**k):
+    """odznak na hrudi: velky text v ramecku, pod nim maly popisek verzalkami (jako „5 % RULE“)"""
+    E.append(dict(typ='odznak',text=text,pod=pod,od=od,do=do,vel=vel,y=Y+60+vel*.62+y,vrstva='vpredu',skupina=f'o{od:.2f}',zvuk='dopad',**k)); O.append([od+.12,10])
+def otres(cas,sila=16): O.append([cas,sila])
+def blesk(cas,delka=.16,sila=.85,barva='#ffffff'): E.append(dict(typ='blesk',vrstva='plne',od=cas,do=cas+delka,sila=sila,barva=barva))
+def trojice(nad_,t1,velke,t2,pod_,t3,do,vel,barva='bila',sablona='tracking',**k):
+    """velke slovo na hrudi a male radky nad nim a pod nim (jako „The role of the / TRADITIONAL / mortgage broker“); nad_ nebo pod_ muze byt None"""
+    g=dict(skupina=f'3{velke}{t2:.2f}'); yv=Y+60+vel*.62; mv=max(44,vel*.3)
+    hrud(velke,t2,do,vel,barva=barva,sablona=sablona,**g,**k)
+    if nad_: p(nad_,t1,do,yv-vel*.8,mv,vaha='medium',dovnitr='luxe',in_s=.35,ven='strih',zvuk='vzduch',**g)
+    if pod_: p(pod_,t3,do,yv+vel*.12+mv*1.05,mv,vaha='medium',dovnitr='luxe',in_s=.35,ven='strih',zvuk='vzduch',**g)
+# ---------- KATALOG (KATALOG.md): jedna funkce = jeden nazev, ktery uzivatel rekne („dej /jmenovka na zacatek“)
+def karty_za_rameny(od,do,vlevo,vpravo=None,x=330,y=-60):
+    """/karty-za-rameny: vlevo/vpravo=dict(popis='BREZEN',cislo='377K' nebo pocitat=[0,377],sablona='{}K',pod='zhlednuti',stitek='+12 %'); y od brady"""
+    for i,(q,s) in enumerate(((vlevo,-1),(vpravo,1))):
+        if q: E.append(dict(typ='statkarta',od=od+.25*i,do=do,x=s*x,y=y,rotace=-4*s,faze=1.7*i,vrstva='vpredu',skupina=f'sk{od:.2f}',zvuk='slovo',zvuk_db=-15,**q))
+def sklo_graf(od,do,popis,cislo='',pocitat=None,sablona='{}',sloupce=(),y=1270,sirka=820,vyska=380,**k):
+    """/sklo-graf: mlecne sklo na hrudi; sloupce=[('Lajky',.4),...] vyska 0-1; y = stred panelu na obrazovce"""
+    E.append(dict(typ='sklo',vrstva='vpredu',od=od,do=do,popis=popis,cislo=cislo,**({'pocitat':list(pocitat),'sablona':sablona} if pocitat else {}),sloupce=[list(s) for s in sloupce],y=y,sirka=sirka,vyska=vyska,zvuk='svih',zvuk_db=-16,**k))
+def samolepka(od,do,zvetseni=.07,obrys=16,ztmavit=.35,zablesk=True):
+    """/samolepka: zamrzly snimek, postava jako samolepka s bilym obrysem (maska jen pro jeden snimek)"""
+    E.append(dict(typ='samolepka',vrstva='nic',od=od,do=do,zvetseni=zvetseni,obrys=obrys,ztmavit=ztmavit,zvuk='dopad'))
+    if zablesk: blesk(od,.12,.5)
+def jmenovka(jmeno,od,do,role=None,x=-170,y=300,barva='#e8643c',vel=1.25,**k):
+    """/jmenovka: oranzova sikma cedulka se jmenem a tmavy stitek s roli; x,y od brady"""
+    E.append(dict(typ='jmenovka',vrstva='vpredu',jmeno=jmeno,role=role,od=od,do=do,x=x,y=y,barva=barva,vel=vel,zvuk='slovo',zvuk_db=-14,**k))
+def text_za_hlavou(text,od,do,vel=520,barva='bila',y=None,**k):
+    """/text-za-hlavou: obrovske uzke pismo (Anton) za hlavou; maska se spocita jen pro tenhle usek"""
+    p(text,od,do,vel*.62 if y is None else y,vel,vrstva='vzadu',kotva='temeno',pismo='anton',vaha='bold',proklad=0,barva=barva,maska=True,dovnitr='zoom',in_s=.4,ven='strih',stin=.5,misto='nad',zvuk='dopad',**k)
+def neon_ikona(ikona,od,do,x=290,y=-260,vel=280,**k):
+    """/neon-ikona: domek klic graf procenta kalendar telefon mince dokument cepice kosik; x,y od brady"""
+    E.append(dict(typ='neon',vrstva='vpredu',ikona=ikona,od=od,do=do,x=x,y=y,vel=vel,zvuk='blik',zvuk_db=-17,**k))
+def ikona_3d(znak,od,do,x=290,y=-150,vel=270,rotace=0,**k):
+    """/3d-ikona: barevna ikona (emoji, napr. 🏠 💰 📈 🔑 📄 💳), naskoci a vznasi se; x,y od brady"""
+    E.append(dict(typ='emoji',vrstva='vpredu',znak=znak,od=od,do=do,x=x,y=y,vel=vel,rotace=rotace,zvuk='slovo',zvuk_db=-14,**k))
+def kombo(male,t1,velke,t2,psane,t3,do,vel=230,barva='bila',**k):
+    """/kombo: tenky maly radek + velke tucne kurzivou + psane pismo, prekryvaji se (male nebo psane muze byt None)"""
+    g=dict(skupina=f'kb{velke}{t2:.2f}'); yv=Y+60+vel*.62
+    p(velke,t2,do,yv,vel,pismo='poppins',vaha='black',kurziva=True,barva=barva,dovnitr='zoom',in_s=.3,ven='strih',proklad=-.04,zvuk='dopad',**g,**k)
+    if male: p(male,t1,do,yv-vel*.66,vel*.32,pismo='inter',vaha='light',proklad=-.02,dovnitr='luxe',in_s=.35,ven='strih',x=-vel*.3,zvuk='vzduch',**g)
+    if psane: p(psane,t3,do,yv+vel*.36,vel*.62,pismo='script',vaha='bold',proklad=0,dovnitr='psani',in_s=.5,ven='strih',x=vel*.55,zvuk='vzduch',**g)
+def fokus(od,do,text=None,rozostrit=34,**k):
+    """/fokus: rohove zavorky kolem obliceje a rozmazane pozadi (maska jen pro tenhle usek), volitelne slovo pod nimi"""
+    E.append(dict(typ='zavorky',vrstva='vpredu',kotva='temeno',od=od,do=do,rozostrit=rozostrit,maska=True,zvuk='vzduch',**k))
+    if text: p(text,od+.12,do,Y+120,96,vaha='regular',dovnitr='luxe',in_s=.35,ven='strih',skupina=f'fk{od:.2f}')
+def foto_v_ruce(obrazek,od,do,popis=None,x=300,y=150,sirka=300,pomer=1.4,rotace=6,**k):
+    """/foto-v-ruce: plovouci fotka (z fotky/) se zaoblenymi rohy a popiskem; x,y od brady"""
+    E.append(dict(typ='foto',vrstva='vpredu',obrazek=obrazek,popis=popis,od=od,do=do,x=x,y=y,sirka=sirka,pomer=pomer,rotace=rotace,zvuk='foto',zvuk_db=-16,**k))
+def penize(cas,znak='💵',pocet=16,delka=1.6,**k):
+    """/penize: vybuch bankovek (nebo jineho emoji), ktere odletuji a padaji pres obraz"""
+    E.append(dict(typ='castice',vrstva='plne',od=cas,do=cas+delka,znak=znak,pocet=pocet,zvuk='svih',**k))
+def rozostreni(cas,delka=.4,sila=34):
+    """/rozostreni: prechod, cely obraz se rozmaze a zaostri (nejlip na strih)"""
+    PR.append(dict(typ='rozostreni',cas=cas,delka=delka,sila=sila)); Z.append(['vzduch',cas-.12,-14])
+def vir(cas,delka=.5,uhel=40,zoom=.35):
+    """/vir: prechod, otoceni se zoomem pres strih"""
+    PR.append(dict(typ='vir',cas=cas,delka=delka,uhel=uhel,zoom=zoom)); Z.append(['svih',cas-.15,-10])
+def zablesk(cas,delka=.16,sila=.85,barva='#ffffff'):
+    """/zablesk: bily zablesk pres obraz"""
+    blesk(cas,delka,sila,barva)
 MOJE=os.path.join(os.path.dirname(os.path.abspath(__file__)),'moje_styly.json')  # vlastni styly ze stranky; 'vychozi' plati pro nova videa
 STYL_POLE=('sablona','pismo','barva','barva_hex','sklo','velikost','kryti','stin','proklad','zare','lesk','pevne','luxe')
 def _linked(e): return [o for o in E if o.get('do_slova')==e['text'] and o.get('skupina')==e.get('skupina')]
@@ -83,7 +185,7 @@ def _jeden(e,u):
     if 'lesk' in u:
         if e.get('luxe'): e['luxe']['lesk']['on']=1 if u['lesk'] else 0
         else: e['lesk']=e['od']+.22 if u['lesk'] else -99
-    if u.get('pevne') in('0','1'):  # 1 = text stoji na miste, nesleduje maklere
+    if u.get('pevne') in('0','1'):  # 1 = text stoji na miste, nesleduje mluvciho
         e['pevne']=u['pevne']=='1'
         for o in _linked(e): o['pevne']=e['pevne']
     if u.get('vrstva') in('vpredu','vzadu'):
@@ -104,14 +206,14 @@ def _jeden(e,u):
     return True
 def _uprav():
     """1) moje vychozi styly (moje_styly.json), 2) nove texty a zmeny ze stranky ke schvaleni (upravy.json)"""
-    M=json.load(open(MOJE)) if os.path.exists(MOJE) else {}
+    M=json.load(open(MOJE,encoding='utf-8')) if os.path.exists(MOJE) else {}
     for druh,jm in (M.get('vychozi') or {}).items():
         st=(M.get('styly') or {}).get(jm)
         if not st: continue
         for e in list(E):
             if e.get('_id') and not e.get('titulek') and not e.get('typ') and ('male' if e.get('do_slova') else 'velke')==druh and e in E: _jeden(e,{k:v for k,v in st.items() if k in STYL_POLE})
     F=os.environ.get('UPRAVY','upravy.json')  # stranka pro zivy nahled podstrci docasny soubor
-    U=json.load(open(F)) if os.path.exists(F) else {}
+    U=json.load(open(F,encoding='utf-8')) if os.path.exists(F) else {}
     for n in U.get('nove',[]):  # texty pridane na strance
         hrud(n.get('text','Nový text'),float(n['od']),float(n['do']),float(n.get('vel',170))); E[-1]['_id']=n['id']; E[-1]['novy']=1
     ids={e.get('_id'):e for e in E}
@@ -137,16 +239,23 @@ def _uprav():
         except AssertionError as x: print('!! orbit vynechan:',x)
     if o and not o.get('zapnout'): E[:]=[e for e in E if e.get('typ')!='orbit']
 def karty(do,vlevo,vpravo=None):
-    """(ikona spendlik/pudorys/graf nebo cesta k obrazku, cas); soumerne vedle hlavy"""
+    """(ikona spendlik/pudorys/graf nebo cesta k obrazku napr. fotky/logo.png, cas); soumerne vedle hlavy"""
     for q,s in((vlevo,-1),(vpravo,1)):
         if q: E.append(dict(typ='karta',**{'obrazek' if '.' in q[0] else 'ikona':q[0]},od=q[1],do=do,x=s*312,y=95,vel=226,rotace=s*5,zvuk='slovo',zvuk_db=-17,vrstva='vzadu',skupina=f'k{do}',dovnitr='pop'))
 def orbit(od,do):
     """JEN kdyz si ho uzivatel vyslovne vyzada"""
     f=sorted(glob.glob('fotky/*.jpg')+glob.glob('fotky/*.JPG')); f=sorted({x.lower():x for x in f}.values())[:8]; assert len(f)>=5,'na orbit je potreba aspon 5 fotek'
     E.append(dict(typ='orbit',fotky=f,od=od,do=do,vel=250,pomer=1.15,polomer=430,y=400,otacky=.2)); Z.extend(['foto',od+.12+.2*i,-20-i,.4*(-1)**(i+1)] for i in range(3))
-def uloz(kamera=None,svihy=(),zvuky=(),hudba='real_estate_luxury.wav',nastup=12.21,beat=.766):
-    """kamera a prubeh hudby se odvodi z prvku; kamera=[[cas,zoom,delka],...] je rucni prepis. nastup = cas, kde skladba naskoci"""
-    _uprav()
+def _hudba(h):
+    """'auto' = prvni skladba v _system/hudba; None = bez hudby"""
+    d=os.path.join(os.path.dirname(os.path.abspath(__file__)),'hudba')
+    if h=='auto': f=sorted(x for x in glob.glob(d+'/*') if x.lower().endswith(('.wav','.mp3','.flac'))); h=os.path.basename(f[0]) if f else None
+    if h and not os.path.exists(os.path.join(d,h)): print('!! hudba',h,'chybi v _system/hudba, video bude bez hudby'); h=None
+    if not h: print('(bez hudby)')
+    return h
+def uloz(kamera=None,svihy=(),zvuky=(),hudba='auto',nastup=12.21,beat=.766,maska=True):
+    """kamera a prubeh hudby se odvodi z prvku; kamera=[[cas,zoom,delka],...] je rucni prepis. nastup = cas ve skladbe, kde naskoci (podle skladby)"""
+    _uprav(); hudba=_hudba(hudba)
     T=S[-1]; big=sorted((e for e in E if e.get('text') and e.get('vaha')!='regular'),key=lambda e:e['od']); cuts=strihy()
     if kamera is None:
         kamera=[[0,1.1],[1.2,1.0,.9]]; last=1.2; z=1.
@@ -164,7 +273,7 @@ def uloz(kamera=None,svihy=(),zvuky=(),hudba='real_estate_luxury.wav',nastup=12.
     for h in hits:
         if h-pr[-1][0]>1: pr+=[[h-.27,1,1],[h-.2,-22,0],[h,-22,0],[h+.04,2,1]]
     pr.append([max(T,pr[-1][0]+.1),1,1])
-    json.dump(dict(vystup='vystup',klipy=K,kamera=kamera,svihy=list(svihy),zvuky=ev,hudba=dict(soubor=os.path.join(os.path.dirname(os.path.abspath(__file__)),'hudba',hudba),od=round(nastup-D,3),db=-31,prubeh=pr) if hudba else None,prvky=E),open(os.environ.get('PLAN','plan.json'),'w'),ensure_ascii=False,indent=1)
-    print(f'{T:.2f}s, {len(E)} prvku, hudba naskoci v {D:.2f}'); b=sorted((e['od'],e['do'],e['text']) for e in E if e.get('text') and e.get('vaha')!='regular' and e.get('vrstva')!='vzadu')
+    json.dump(dict(vystup='vystup',bez_masky=not maska,otresy=O,prechody=PR,klipy=K,kamera=kamera,svihy=list(svihy),zvuky=ev,hudba=dict(soubor=os.path.join(os.path.dirname(os.path.abspath(__file__)),'hudba',hudba),od=round(nastup-D,3),db=-31,prubeh=pr) if hudba else None,prvky=E),open(os.environ.get('PLAN','plan.json'),'w',encoding='utf-8'),ensure_ascii=False,indent=1)
+    print(f'{T:.2f}s, {len(E)} prvku, hudba naskoci v {D:.2f}'); b=sorted((e['od'],e['do'],e['text'],e.get('skupina')) for e in E if e.get('text') and e.get('vaha')!='regular' and e.get('vrstva')!='vzadu')
     for x,y in zip(b,b[1:]):
-        if y[0]<x[1]-.02: print('!! prekryv velkych slov',x,y)
+        if y[0]<x[1]-.02 and not (x[3] and x[3]==y[3]): print('!! prekryv velkych slov',x[:3],y[:3])

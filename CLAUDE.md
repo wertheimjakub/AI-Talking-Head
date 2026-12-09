@@ -1,15 +1,23 @@
-# Agent: střih realitních reels a vstupů
-Jen svislá realitní videa 9:16 s makléřem na kameru. Uživatel česky, stříhá a ladí barvy v DaVinci Resolve. Pravidla stylu: [STYL.md](STYL.md).
+# Agent: střih talking head reels
+Svislá videa 9:16, kde jeden člověk mluví do kamery. Videa jsou pro klienty z různých oborů. Uživatel mluví česky a barvy ladí v DaVinci Resolve. Pravidla stylu: [STYL.md](STYL.md). Pojmenované grafiky a přechody (uživatel říká „dej /název sem“): [KATALOG.md](KATALOG.md).
+Systém vznikl z realitního agenta (původní repo se **nemění**). Tahle kopie je samostatná a nemá nastavený vzdálený repozitář. Na GitHub ji uživatel nahraje sám, až bude hotová.
 
 ## Postup
-Složka projektu: `raw footage/`, volitelně `fotky/`, `zadani.txt` (údaje o bytě, makléř). Vše dělá skill `/reel <složka>` (.claude/skills/reel/SKILL.md). Starší verze enginu jsou v `_system/zaloha/`.
+Složka projektu je v kořeni agenta a obsahuje `raw footage/`, volitelně `fotky/` (logo, produkt, ukázky) a `zadani.txt` (vzor v [_system/zadani_vzor.txt](_system/zadani_vzor.txt): kdo mluví, obor, klient, fakta, jazyk). Vše dělá skill `/reel <složka>` (.claude/skills/reel/SKILL.md). Starší verze enginu jsou v `_system/zaloha/`.
 **Stránka ke schválení textů před renderem: ZAPNUTO** (`_system/navrh.py`; vypnout, až to uživatel řekne).
 Příkaz: `/reel <složka> [poznámky]`, po uložení stránky „hotovo“.
 
+## Prostředí (Windows)
+- Python s knihovnami je v `.venv` v kořeni agenta (`.venv\Scripts\python.exe`), instalace: [_system/instalace.md](_system/instalace.md). Cesty jsou v `_system/cesty.py`.
+- Maskování postavy: RobustVideoMatting v `~/AI-video-tools/RobustVideoMatting` (jinde: proměnná `AI_VIDEO_TOOLS`). Přepis: faster-whisper (`_system/prepis.py`).
+- Písma Poppins, Inter a DM Serif Text (OFL) jsou v `_system/fonty/`, model detekce obličeje (YuNet, MIT) v `_system/modely/`.
+- Hudba (`_system/hudba/`) a zvuky (`_system/sfx/`) nejsou v gitu. Když chybí, video je bez hudby a chybějící vrstvy zvuků se vynechají.
+
 ## Pravidla
-- Orbit a odpočítávání čísel (Count) jen na výslovné přání, nikdy automaticky.
+- RGB rozklad jen na výslovné přání.
+- Orbit jen na výslovné přání. Odpočet čísel (Count) jen na celoobrazových kartách (styl inspirace) nebo na přání.
 - Barvy záběrů neměnit, zdroj je log.
 - Originály nikdy nepřepisovat.
-- Údaje (cena, metry, výnos, adresa) jen z řeči nebo `zadani.txt`, nikdy nevymýšlet.
+- Fakta (čísla, ceny, jména, názvy firem, adresy) jen z řeči nebo `zadani.txt`, nikdy nevymýšlet.
 - Výstup: `vystup/nahled.mp4` a `vystup/resolve/` (zaklad_log.mov na V1, grafika_alpha.mov na V2, 3 zvukové stopy).
 - Hudba v `_system/hudba` je jen pracovní, před publikací ověřit licenci.

@@ -13,7 +13,11 @@ def nrm(y): return y/(np.abs(y).max()+1e-9)
 _c={}
 def vz(name,pre=.35,post=1.2,pitch=1.,lo=None,hi=None):
     """vzorek z knihovny -> (zvuk, index vrcholu)"""
-    if name not in _c: _c[name]=sf.read(f'{HERE}/sfx/{name}.wav',always_2d=True)[0]
+    if name not in _c:
+        f=f'{HERE}/sfx/{name}.wav'
+        if not os.path.exists(f): print('!! chybi zvuk sfx/'+name+'.wav, vrstva vynechana'); _c[name]=np.zeros((SR//10,2))
+        else: _c[name]=sf.read(f,always_2d=True)[0]
+    if not _c[name].any(): return np.zeros((480,2)),0
     y=_c[name]; y=y[:,[0,-1]]
     if pitch!=1: y=resample(y,int(len(y)/pitch))
     y=flt(y,lo,hi); pk=int(np.convolve(np.abs(y).max(1),np.ones(480)/480,'same').argmax()); a=max(0,pk-int(pre*SR)); y=y[a:pk+int(post*SR)].copy()
@@ -57,6 +61,7 @@ def mix(ev,L):
         for (y,pk),dt,d,rv in RECEPTY[name](): parts.append((y*10**(d/20),int((t+dt)*SR)-pk,rv))
         a=min(s for _,s,_ in parts); b=max(s+len(y) for y,s,_ in parts); buf=np.zeros((b-a,2)); w=np.zeros((b-a,2))
         for y,s,rv in parts: buf[s-a:s-a+len(y)]+=y; w[s-a:s-a+len(y)]+=y*rv
+        if not np.abs(buf).max(): continue  # vsechny vrstvy chybi
         k=10**(db/20)/np.abs(buf).max(); pan=p[0] if p else 0; g=np.array([math.cos((pan+1)*math.pi/4),math.sin((pan+1)*math.pi/4)])*math.sqrt(2)*k
         o=max(0,-a); s=max(0,a); m=min(len(buf)-o,L-s)
         if m>0: dry[s:s+m]+=buf[o:o+m]*g; wet[s:s+m]+=w[o:o+m]*g

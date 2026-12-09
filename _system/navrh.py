@@ -2,11 +2,12 @@
 Zivy nahled: prohlizec prehrava lehky podklad (obraz + maska postavy) a texty kresli sam podle rozlozeni z enginu (reel.py --rozlozeni).
 Presny snimek z enginu je tlacitko na karte."""
 import sys,os,json,subprocess as sp,http.server,socket,webbrowser,html,glob,re,hashlib,shutil,threading
-P=os.path.abspath(sys.argv[1]); os.chdir(P); H=os.path.dirname(os.path.abspath(__file__)); PY=os.path.expanduser('~/AI-video-tools/RobustVideoMatting/.venv/bin/python')
-sys.path.insert(0,H); from styl import SABLONY
-plan=json.load(open('plan.json')); E=[e for e in plan['prvky'] if e.get('_id')]; T=sum(round((k['do']-k['od'])*25) for k in plan['klipy'])/25
-U=json.load(open('upravy.json')) if os.path.exists('upravy.json') else {}
-N='.cache/nahled'; shutil.rmtree(N,ignore_errors=True); os.makedirs(N); LOCK=threading.Lock(); FONTS=os.path.expanduser('~/Library/Fonts')
+P=os.path.abspath(sys.argv[1]); os.chdir(P); H=os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0,H); from styl import SABLONY; from cesty import PY,font_soubor,fonty_seznam,utf8; utf8(); os.environ['PYTHONUTF8']='1'  # i plan.py a reel.py v UTF-8
+OK=dict(capture_output=True,text=True,encoding='utf-8',errors='replace')
+plan=json.load(open('plan.json',encoding='utf-8')); E=[e for e in plan['prvky'] if e.get('_id')]; T=sum(round((k['do']-k['od'])*25) for k in plan['klipy'])/25
+U=json.load(open('upravy.json',encoding='utf-8')) if os.path.exists('upravy.json') else {}
+N='.cache/nahled'; shutil.rmtree(N,ignore_errors=True); os.makedirs(N); LOCK=threading.Lock()
 def cas(e):  # snimek, kdy je text usazeny (po prichodu, pred odchodem)
     a=max(e['od'],0)+e.get('in_s',.55)+.06; b=min(e['do'],T)-e.get('out_s',.32)-.06
     return round(((a+b)/2 if b>a else (max(e['od'],0)+min(e['do'],T))/2)*25)/25
@@ -24,7 +25,7 @@ def prk(e): return round(100*e.get('proklad',-.042 if e.get('vaha')=='regular' e
 def jmeno(e):  # nazev sablony i u prvku, ktere ji nemaji zapsanou (male radky)
     if e.get('sablona_luxe'): return e['sablona_luxe']
     v=e.get('dovnitr'); return {'tracking':'tracking','follower':'follower','flicker':'flicker','psani':'write'}.get(v,'shine' if e.get('zare') else 'slide')
-POH=[('0','sleduje makléře'),('1','stojí na místě')]
+POH=[('0','sleduje mluvčího'),('1','stojí na místě')]
 def barva(e): b=e.get('barva','bila'); return (b,'#ffffff',False) if b in dict(BAR) else ('vlastni',b[-7:],b.startswith('sklo'))
 def karta(e,u):
     """panel nastaveni jednoho textu"""
@@ -59,16 +60,16 @@ foto=len(glob.glob('fotky/*.[jJ][pP]*[gG]')); ut=U.get('titulky',{}); tt=next((e
 titset=f"""<div class="tset" id="tset"><div class="lab">Animace</div>{sel("sablona",SAB,'slide',ut.get("sablona"))}<div class="lab">Pohyb</div>{sel("pevne",POH,'0',ut.get("pevne"))}<div class="lab">Barva</div><div class="r2">{sel("barva",BAR,"bila",ut.get("barva"))}<input type="color" name="barva_hex" data-o="#ffffff" value="{ut.get('barva_hex','#ffffff')}"></div><div class="lab">Písmo</div>{sel("pismo",PIS,pismo(tt) if tt else 'poppins-regular-kurziva',ut.get("pismo"))}
 {rng("velikost","Velikost",100,ut.get("velikost"),50,200,5)}<div class="r2">posun nahoru/dolů {num("posun_y",0,ut.get("posun_y"),step=10)}</div></div>""" if tt else ''
 orb=f"""<div class="t"><label><input type="checkbox" id="oz"{" checked" if o.get("zapnout") else ""}{"" if foto>=5 else " disabled"}> zapnout</label> od <input id="oo" size=4 value="{o["od"]}"> do <input id="od" size=4 value="{o["do"]}"> s {"" if foto>=5 else f"<span style='width:auto'>(chybí fotky, je jich {foto}, potřeba aspoň 5)</span>"}</div>"""
-FN=sorted(os.path.basename(f)[:-4] for f in glob.glob(FONTS+'/Poppins-*.ttf')+glob.glob(FONTS+'/DMSerifText-*.ttf'))
+FN=fonty_seznam()
 MOJE=os.path.join(H,'moje_styly.json')
-def moje(): return json.load(open(MOJE)) if os.path.exists(MOJE) else {'styly':{},'vychozi':{}}
+def moje(): return json.load(open(MOJE,encoding='utf-8')) if os.path.exists(MOJE) else {'styly':{},'vychozi':{}}
 CFG=json.dumps({'LUXE':json.load(open(H+'/luxe.json',encoding='utf-8')),'T':T,'SAB':SABLONY,'fonty':FN,'moje':moje(),'nove':U.get('nove',[]),'upravy':U},ensure_ascii=False)
-page=open(H+'/navrh_sablona.html').read().replace('__TITUL__',html.escape(os.path.basename(P))).replace('__DELKA__',f'{T:.1f}').replace('__T__',str(T)).replace('__KARTY__',''.join(karty)).replace('__TITSET__',titset).replace('__TIT__',''.join(tit)).replace('__ORBIT__',orb).replace('__CFG__',CFG)
-open('navrh.html','w').write(page)
+page=open(H+'/navrh_sablona.html',encoding='utf-8').read().replace('__TITUL__',html.escape(os.path.basename(P))).replace('__DELKA__',f'{T:.1f}').replace('__T__',str(T)).replace('__KARTY__',''.join(karty)).replace('__TITSET__',titset).replace('__TIT__',''.join(tit)).replace('__ORBIT__',orb).replace('__CFG__',CFG)
+open('navrh.html','w',encoding='utf-8').write(page)
 def plan_s(stav,o):
     """plan.py s neulozenymi zmenami -> plan_nahled.json (volat pod LOCK)"""
-    os.makedirs(o,exist_ok=True); json.dump(stav,open(o+'/upravy.json','w'),ensure_ascii=False)
-    r=sp.run(['python3','plan.py'],env={**os.environ,'UPRAVY':o+'/upravy.json','PLAN':'plan_nahled.json'},capture_output=True,text=True)
+    os.makedirs(o,exist_ok=True); json.dump(stav,open(o+'/upravy.json','w',encoding='utf-8'),ensure_ascii=False)
+    r=sp.run([PY,'plan.py'],env={**os.environ,'UPRAVY':o+'/upravy.json','PLAN':'plan_nahled.json'},**OK)
     if r.returncode: raise RuntimeError('Plán se nepovedl: '+r.stderr[-400:])
     if not os.path.exists('plan_nahled.json'): raise RuntimeError('Tohle video má starý plan.py (bez styl.py), náhled úprav s ním nejde. Pusť ho znovu přes /reel.')
 def klic(d): return hashlib.md5(json.dumps(d,sort_keys=True).encode()).hexdigest()[:10]
@@ -77,22 +78,22 @@ def rozlozeni(stav):
     if not os.path.exists(o+'.json'):
         with LOCK:
             plan_s(stav,o)
-            r=sp.run([PY,H+'/reel.py','plan_nahled.json','--rozlozeni',o+'.json'],capture_output=True,text=True)
+            r=sp.run([PY,H+'/reel.py','plan_nahled.json','--rozlozeni',o+'.json'],**OK)
             if r.returncode: raise RuntimeError('Rozložení se nepovedlo: '+r.stderr[-400:])
-    return json.load(open(o+'.json'))
+    return json.load(open(o+'.json',encoding='utf-8'))
 def snimek(d):
     """presny snimek z enginu"""
     o=f'{N}/s_{klic(d)}'; f=f"{o}/still_{d['cas']:05.2f}.jpg"
     if not os.path.exists(f):
         with LOCK:
             plan_s(d['stav'],o)
-            r=sp.run([PY,H+'/reel.py','plan_nahled.json','--still',f"{d['cas']:.2f}",'--kam',o],capture_output=True,text=True)
+            r=sp.run([PY,H+'/reel.py','plan_nahled.json','--still',f"{d['cas']:.2f}",'--kam',o],**OK)
             if r.returncode: raise RuntimeError('Vykreslení se nepovedlo: '+r.stderr[-400:])
     return {'url':'/'+f}
 PK=hashlib.md5(json.dumps([plan['klipy'],plan.get('kamera'),plan.get('svihy')],sort_keys=True).encode()).hexdigest()[:10]; PODKLAD=f'.cache/podklad_{PK}.mp4'; PSTAV={'hotovo':os.path.exists(PODKLAD),'chyba':None}
 def podklad():
     if PSTAV['hotovo']: return
-    r=sp.run([PY,H+'/reel.py','plan.json','--podklad',PODKLAD],capture_output=True,text=True)
+    r=sp.run([PY,H+'/reel.py','plan.json','--podklad',PODKLAD],**OK)
     PSTAV.update(hotovo=r.returncode==0,chyba=None if r.returncode==0 else r.stderr[-400:])
 class Hd(http.server.SimpleHTTPRequestHandler):
     def log_message(self,*a): pass
@@ -112,12 +113,12 @@ class Hd(http.server.SimpleHTTPRequestHandler):
         elif p=='/podklad': return self.js({**PSTAV,'url':'/'+PODKLAD})
         elif p.startswith('/font/'):
             n=p[6:-4]
-            if re.fullmatch(r'(Poppins|DMSerifText)-\w+',n) and os.path.exists(f'{FONTS}/{n}.ttf'): return self.soubor(f'{FONTS}/{n}.ttf','font/ttf')
+            if re.fullmatch(r'(Poppins|DMSerifText)-\w+',n) and n in FN: return self.soubor(font_soubor(n),'font/ttf')
             return self.send_error(404)
         elif p.endswith('.mp4') and os.path.exists('.'+p): return self.soubor('.'+p,'video/mp4')
         return super().do_GET()
     def do_POST(self):
-        d=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        d=json.loads(self.rfile.read(int(self.headers['Content-Length'])).decode('utf-8'))
         try:
             if self.path=='/rozlozeni': return self.js(rozlozeni(d['stav']))
             if self.path=='/snimek': return self.js(snimek(d))
@@ -126,9 +127,9 @@ class Hd(http.server.SimpleHTTPRequestHandler):
             if self.path=='/styl':  # ulozit vlastni styl, pripadne jako vychozi pro nova videa
                 m=moje(); m.setdefault('styly',{})[d['nazev']]=d['pole']
                 if d.get('vychozi'): m.setdefault('vychozi',{})[d['vychozi']]=d['nazev']
-                json.dump(m,open(MOJE,'w'),ensure_ascii=False,indent=1); return self.js(m)
+                json.dump(m,open(MOJE,'w',encoding='utf-8'),ensure_ascii=False,indent=1); return self.js(m)
         except Exception as x: return self.js({'chyba':str(x)})
-        json.dump(d,open('upravy.json','w'),ensure_ascii=False,indent=1)
+        json.dump(d,open('upravy.json','w',encoding='utf-8'),ensure_ascii=False,indent=1)
         self.send_response(200); self.end_headers(); self.wfile.write(b'ok'); print('ULOZENO',P,flush=True); HOTOVO.set()
 if "--jen-stranka" in sys.argv: sys.exit()
 HOTOVO=threading.Event(); threading.Thread(target=podklad,daemon=True).start()

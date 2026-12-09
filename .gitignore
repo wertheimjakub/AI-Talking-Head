@@ -1,4 +1,4 @@
-# videa a projekty (velké soubory, osobní údaje makléřů)
+# videa a projekty (velké soubory, osobní údaje klientů)
 /*/
 !/_system/
 !/.claude/
@@ -14,3 +14,9 @@ __pycache__/
 
 # skilly
 !/skilly/
+
+# python prostredi
+.venv/
+
+# API klice (nikdy do gitu)
+_system/klice.env
