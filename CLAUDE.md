@@ -22,5 +22,5 @@ Každý klient má složku `klienti/<Klient>/` s `klient.txt` (stálé nastaven�
 - Barvy záběrů neměnit, zdroj je log.
 - Originály nikdy nepřepisovat.
 - Fakta (čísla, ceny, jména, názvy firem, adresy) jen z řeči nebo `zadani.txt`, nikdy nevymýšlet.
-- Výstup: `vystup/nahled.mp4` a `vystup/resolve/` (zaklad_log.mov na V1, grafika_alpha.mov na V2, 3 zvukové stopy).
+- Výstup: jen `vystup/nahled.mp4` v plné kvalitě (DaVinci/Resolve se nedělá, jen na výslovné přání). Render co nejrychlejší a s co nejméně kroky: jedna kontrola snímků, jeden render.
 - Hudba v `_system/hudba` je jen pracovní, před publikací ověřit licenci.

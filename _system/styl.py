@@ -255,7 +255,7 @@ def _hudba(h):
     if h and not os.path.exists(os.path.join(d,h)): print('!! hudba',h,'chybi v _system/hudba, video bude bez hudby'); h=None
     if not h: print('(bez hudby)')
     return h
-def uloz(kamera=None,svihy=(),zvuky=(),hudba='auto',nastup=12.21,beat=.766,maska=True,puvodni_zvuk=False,bez_resolve=False,sfx_hlasitost=1.):
+def uloz(kamera=None,svihy=(),zvuky=(),hudba='auto',nastup=12.21,beat=.766,maska=False,puvodni_zvuk=False,bez_resolve=True,sfx_hlasitost=1.):  # vychozi = nejrychlejsi: maska jen kde je potreba, bez Resolve
     """puvodni_zvuk = hotovy strih se smichanym zvukem (hudba, sfx strihace) se necha beze zmeny; bez_resolve = jen nahled.mp4 (rychlejsi); sfx_hlasitost = nasobek zvuku enginu"""
     """kamera a prubeh hudby se odvodi z prvku; kamera=[[cas,zoom,delka],...] je rucni prepis. nastup = cas ve skladbe, kde naskoci (podle skladby)"""
     _uprav(); hudba=_hudba(hudba)

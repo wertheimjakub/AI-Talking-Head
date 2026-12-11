@@ -29,7 +29,15 @@ Pak otevři složku v Claude Code a napiš `/reel <složka s videem>`.
 - **Hudba a zvukové efekty**: kvůli licencím. Vlastní `.wav` dej do `_system/hudba/` a `_system/sfx/` (názvy v [_system/instalace.md](_system/instalace.md)). Bez nich bude video bez hudby a zvuků, jinak vše funguje.
 - **B-roll z Pixabay**: potřebuje vlastní API klíč (zdarma na pixabay.com/api/docs). Ulož ho do `_system/klice.env` jako `PIXABAY_API_KEY=...`.
 
-## Výstup
-`vystup/nahled.mp4` (hotové video pro Instagram, −14 LUFS). Volitelně `vystup/resolve/` s vrstvami pro DaVinci Resolve (záběr, grafika s průhledností, zvukové stopy).
+## Výstup a rychlost
+`vystup/nahled.mp4`: hotové video pro Instagram v plné kvalitě (−14 LUFS). Nic dalšího není potřeba, DaVinci Resolve se nepoužívá.
+
+Výchozí nastavení je na co nejrychlejší render bez ztráty kvality:
+- render běží paralelně ve 4 částech (počet: proměnná `REEL_VLAKNA`)
+- záběr se čte v původní velikosti, nic se zbytečně nezvětšuje
+- maska postavy se počítá jen tam, kde je grafika za postavou
+- agent dělá jednu kontrolu snímků a jeden render, takže šetří čas i kredity v Claude Code
+
+Minuta videa se na Macu M-series vyrenderuje zhruba za 3–6 minut.
 
 Písma Poppins, Inter, Quicksand, Playfair Display a DM Serif Text jsou pod licencí OFL a jsou přiložená.

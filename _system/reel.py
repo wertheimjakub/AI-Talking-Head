@@ -941,7 +941,7 @@ def main():
     if BEZ: print('bez masky (hlava podle obliceje)'); 
     if RY: print('rychly koncept')
     for c in clips: r=rozsah.setdefault(R(c['soubor']),[9e9,0]); r[0]=min(r[0],c['od']); r[1]=max(r[1],c['do']+.1)
-    PM=[(e['od']-.08,e['do']+.04) for e in plan['prvky'] if e.get('maska') or e.get('typ')=='samolepka']  # kde je bez plne masky potreba maska
+    PM=[(e['od']-.08,e['do']+.04) for e in plan['prvky'] if e.get('maska') or e.get('typ') in('samolepka','orbit') or e.get('vrstva')=='vzadu']  # kde je bez plne masky potreba maska
     for c in clips:
         c['n']=round((c['do']-c['od'])*FPS); c['t0']=t; t+=c['n']/FPS; c['soubor']=R(c['soubor']); 
         if BEZ: ms.append(_Castecna(c,[(max(0,round((a-c['t0'])*FPS)),min(c['n'],round((b-c['t0'])*FPS))) for a,b in PM if min(c['n'],round((b-c['t0'])*FPS))>max(0,round((a-c['t0'])*FPS))],cache)); hs.append(hlavy_oblicej(c['soubor'],c['od'],c['n'],cache))
