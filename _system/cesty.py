@@ -15,7 +15,7 @@ def font_soubor(jmeno):
         p=os.path.join(d,jmeno+'.ttf')
         if os.path.exists(p): return p
     raise SystemExit(f'chybi pismo {jmeno}.ttf (patri do {FONTY[0]})')
-def fonty_seznam(): return sorted({os.path.basename(f)[:-4] for d in FONTY for f in glob.glob(os.path.join(d,'Poppins-*.ttf'))+glob.glob(os.path.join(d,'Inter-*.ttf'))+glob.glob(os.path.join(d,'DMSerifText-*.ttf'))})
+def fonty_seznam(): return sorted({os.path.basename(f)[:-4] for d in FONTY for f in glob.glob(os.path.join(d,'Poppins-*.ttf'))+glob.glob(os.path.join(d,'Inter-*.ttf'))+glob.glob(os.path.join(d,'DMSerifText-*.ttf'))+glob.glob(os.path.join(d,'Quicksand-*.ttf'))})
 def utf8():
     """vypisy s diakritikou i v konzoli Windows"""
     for s in(sys.stdout,sys.stderr):
@@ -29,3 +29,11 @@ def zarizeni(torch):
         try: (torch.ones(8,device='cuda')*2).sum().item(); return 'cuda'
         except Exception: pass
     return 'cpu'
+def moje_styly(slozka=None):
+    """moje_styly.json klienta: hleda od slozky videa nahoru (klienti/<Klient>/moje_styly.json), jinak spolecny v _system"""
+    d=os.path.abspath(slozka or os.getcwd())
+    while d.startswith(ROOT+os.sep):
+        p=os.path.join(d,'moje_styly.json')
+        if os.path.exists(p): return p
+        d=os.path.dirname(d)
+    return os.path.join(HERE,'moje_styly.json')

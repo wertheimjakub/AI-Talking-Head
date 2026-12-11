@@ -15,6 +15,14 @@ __pycache__/
 # skilly
 !/skilly/
 
+# klienti: v gitu jen prazdny vzor, data klientu nikdy
+!/klienti/
+/klienti/*
+!/klienti/_VZOR/
+
+# lokalni zalohy enginu z ladeni
+_system/zaloha/*_pred_*.py
+
 # python prostredi
 .venv/
 

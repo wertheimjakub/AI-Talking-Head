@@ -13,14 +13,14 @@ def cas(e):  # snimek, kdy je text usazeny (po prichodu, pred odchodem)
     return round(((a+b)/2 if b>a else (max(e['od'],0)+min(e['do'],T))/2)*25)/25
 SAB=[('tracking','Tracking – písmena se sjedou'),('count','Count – zvětší se, číslo naběhne'),('follower','Follower – náhodně po písmenech'),('flicker','Flicker – problikne'),('write','Write – vypíše se'),('shine','Shine – záře a lesk'),('slide','Slide – vyjede zdola')]
 BAR=[('zluta','žlutá'),('sklo','průhledné sklo'),('bila','bílá'),('ruzova','růžová'),('sklo_teple','teplé sklo'),('vlastni','vlastní barva…')]
-PIS=[(f'poppins-{v}{k}',f'Poppins {n}{" kurzíva" if k else ""}') for v,n in(('black','Black'),('extrabold','ExtraBold'),('bold','Bold'),('semibold','SemiBold'),('medium','Medium'),('regular','Regular'),('light','Light')) for k in('','-kurziva')]+[('serif','DM Serif'),('serif-kurziva','DM Serif kurzíva')]
+PIS=[(f'poppins-{v}{k}',f'Poppins {n}{" kurzíva" if k else ""}') for v,n in(('black','Black'),('extrabold','ExtraBold'),('bold','Bold'),('semibold','SemiBold'),('medium','Medium'),('regular','Regular'),('light','Light')) for k in('','-kurziva')]+[('serif','DM Serif'),('serif-kurziva','DM Serif kurzíva')]+[(f'quicksand-{v}',f'Quicksand {n}') for v,n in(('bold','Bold'),('semibold','SemiBold'),('medium','Medium'),('regular','Regular'),('light','Light'))]
 def oz(v): return html.escape(str(v),quote=True)
 def sel(n,opts,o,v=None):
     v=o if v is None else v; return f'<select name="{n}" data-o="{oz(o)}">'+''.join(f'<option value="{a}"{" selected" if a==v else ""}>{b}</option>' for a,b in opts)+'</select>'
 def num(n,o,v=None,**k): v=o if v is None else v; return f'<input type="number" name="{n}" data-o="{oz(o)}" value="{oz(v)}" '+' '.join(f'{a}="{b}"' for a,b in k.items())+'>'
 def rng(n,lab,o,v,a,b,st=1,jed=' %'): v=o if v is None else v; return f'<label class="s">{lab}<input type="range" name="{n}" data-o="{o}" data-j="{jed}" min="{a}" max="{b}" step="{st}" value="{v}"><i>{v}{jed}</i></label>'
 def chk(n,lab,o,v=None): v=o if v is None else v; return f'<label><input type="checkbox" name="{n}" data-o="{int(bool(o))}"{" checked" if v else ""}> {lab}</label>'
-def pismo(e): return ('serif' if e.get('pismo')=='serif' else 'poppins-'+e.get('vaha','bold'))+('-kurziva' if e.get('kurziva') else '')
+def pismo(e): return 'quicksand-'+e.get('vaha','bold') if e.get('pismo')=='quicksand' else ('serif' if e.get('pismo')=='serif' else 'poppins-'+e.get('vaha','bold'))+('-kurziva' if e.get('kurziva') else '')
 def prk(e): return round(100*e.get('proklad',-.042 if e.get('vaha')=='regular' else -.045 if e.get('barva','').startswith('sklo') else -.03 if e.get('pismo')=='serif' else -.068),1)
 def jmeno(e):  # nazev sablony i u prvku, ktere ji nemaji zapsanou (male radky)
     if e.get('sablona_luxe'): return e['sablona_luxe']
@@ -61,7 +61,7 @@ titset=f"""<div class="tset" id="tset"><div class="lab">Animace</div>{sel("sablo
 {rng("velikost","Velikost",100,ut.get("velikost"),50,200,5)}<div class="r2">posun nahoru/dolů {num("posun_y",0,ut.get("posun_y"),step=10)}</div></div>""" if tt else ''
 orb=f"""<div class="t"><label><input type="checkbox" id="oz"{" checked" if o.get("zapnout") else ""}{"" if foto>=5 else " disabled"}> zapnout</label> od <input id="oo" size=4 value="{o["od"]}"> do <input id="od" size=4 value="{o["do"]}"> s {"" if foto>=5 else f"<span style='width:auto'>(chybí fotky, je jich {foto}, potřeba aspoň 5)</span>"}</div>"""
 FN=fonty_seznam()
-MOJE=os.path.join(H,'moje_styly.json')
+from cesty import moje_styly; MOJE=moje_styly(P)  # styly klienta, jinak spolecne
 def moje(): return json.load(open(MOJE,encoding='utf-8')) if os.path.exists(MOJE) else {'styly':{},'vychozi':{}}
 CFG=json.dumps({'LUXE':json.load(open(H+'/luxe.json',encoding='utf-8')),'T':T,'SAB':SABLONY,'fonty':FN,'moje':moje(),'nove':U.get('nove',[]),'upravy':U},ensure_ascii=False)
 page=open(H+'/navrh_sablona.html',encoding='utf-8').read().replace('__TITUL__',html.escape(os.path.basename(P))).replace('__DELKA__',f'{T:.1f}').replace('__T__',str(T)).replace('__KARTY__',''.join(karty)).replace('__TITSET__',titset).replace('__TIT__',''.join(tit)).replace('__ORBIT__',orb).replace('__CFG__',CFG)

@@ -11,6 +11,13 @@ from pathlib import Path
 
 CACHE = Path.home() / ".contentagent" / "cache" / "stock-search.json"
 
+# klice z _system/klice.env agenta (git ho ignoruje); promenne prostredi maji prednost
+_ENV = Path(__file__).resolve().parents[3] / "_system" / "klice.env"
+if _ENV.exists():
+    for _l in _ENV.read_text().splitlines():
+        if "=" in _l and not _l.lstrip().startswith("#"):
+            _k, _v = _l.split("=", 1); os.environ.setdefault(_k.strip(), _v.strip())
+
 
 def get(url, headers=None):
     req = urllib.request.Request(url, headers={"User-Agent": "ContentAgent-b-roll", **(headers or {})})

@@ -1,0 +1,15 @@
+# Stálé nastavení klienta. Platí pro všechna jeho videa (klienti/<Klient>/<video>/).
+# zadani.txt ve složce videa má přednost. Prázdné řádky = výchozí podle STYL.md.
+Kdo mluví:
+Klient / značka:
+Obor:
+Jazyk řeči: cs
+Výzva na konci (CTA):
+Brand barva (hex):
+Písmo:
+Tón / styl:
+Grafika:
+Katalog oblíbené:
+Zakázáno:
+Hudba:
+Poznámky ke střihu:
